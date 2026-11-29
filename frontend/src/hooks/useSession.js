@@ -33,8 +33,12 @@ export function useSession() {
         setLoading(false);
         return;
       } catch (err) {
-        // If session was purged on backend (404), fall through to generate a new one
-        if (err.status !== 404) {
+        // If session was purged or missing on backend (404), clear it and generate a new one
+        if (err.status === 404) {
+          try {
+            window.localStorage.removeItem(STORAGE_KEY);
+          } catch (e) {}
+        } else {
           setError(err.message || "Failed to verify session");
           setLoading(false);
           return;

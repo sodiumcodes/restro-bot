@@ -1,18 +1,43 @@
-// Base API URL pointing to the FastAPI backend v1 routes
-const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000") + "/api/v1";
+// Base API URL pointing to the FastAPI backend v1 routes with whitespace trimmed
+const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").trim();
+const API_BASE = rawApiUrl + "/api/v1";
 
-// Helper handling JSON fetch requests and parsing server error responses
-async function request(path, options = {}) {
+// Helper handling JSON fetch requests with timeout and structured error parsing
+async function request(path, options = {}, timeoutMs = 8000) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const error = new Error(typeof data?.detail === "string" ? data.detail : res.statusText);
-    error.status = res.status;
-    error.detail = data?.detail;
-    throw error;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const error = new Error(typeof data?.detail === "string" ? data.detail : res.statusText);
+      error.status = res.status;
+      error.detail = data?.detail;
+      throw error;
+    }
+    return data;
+  } catch (err) {
+    clearTimeout(timer);
+    if (err.name === "AbortError") {
+      const timeoutError = new Error("Connection to cafe server timed out. Please check if backend is running.");
+      timeoutError.status = 504;
+      throw timeoutError;
+    }
+    if (!err.status) {
+      const connError = new Error("Unable to reach the cafe server. Please check your connection or backend status.");
+      connError.status = 503;
+      throw connError;
+    }
+    throw err;
   }
-  return data;
 }
 
 // Session endpoints

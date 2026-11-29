@@ -71,8 +71,36 @@ export default function OrderingPage() {
 
   const cartCount = cart.lines?.reduce((sum, item) => sum + item.quantity, 0) || 0;
 
-  if (sessionLoading) return <div className="p-8 text-center text-sm text-gray-500">Starting ordering session...</div>;
-  if (sessionError) return <div className="p-8 text-center text-sm text-red-600">{sessionError}</div>;
+  // Display visible error state with retry action if session initialization fails
+  if (sessionError) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen p-6 bg-gray-50 text-center">
+        <div className="w-12 h-12 bg-red-100 text-red-600 rounded-full flex items-center justify-center text-xl mb-3">
+          ⚠️
+        </div>
+        <h2 className="text-base font-bold text-gray-900 mb-1">Unable to Connect</h2>
+        <p className="text-xs text-gray-600 max-w-sm mb-4 leading-relaxed">{sessionError}</p>
+        <button
+          type="button"
+          onClick={refreshSession}
+          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors"
+        >
+          Retry Connection
+        </button>
+      </div>
+    );
+  }
+
+  // Display clear loading indicator while session is being established
+  if (sessionLoading) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen p-6 bg-gray-50 text-center">
+        <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mb-3" />
+        <p className="text-xs text-gray-700 font-medium">Starting ordering session...</p>
+        <p className="text-[11px] text-gray-400 mt-1">Connecting to cafe server</p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-screen max-w-5xl mx-auto bg-white border-x border-gray-200">

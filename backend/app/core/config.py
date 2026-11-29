@@ -15,8 +15,8 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
 
     DATABASE_URL: str
-    # Frontend configuration
-    CORS_ORIGINS: list[str] = ["http://localhost:3000"]
+    # Frontend configuration allowing both localhost and 127.0.0.1 loopbacks
+    CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     # API configuration
     MAX_MESSAGE_LENGTH: int = 500
