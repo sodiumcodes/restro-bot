@@ -19,7 +19,13 @@ from app.core.guardrails import validate_input, validate_output
 from app.core.rate_limit import chat_limiter
 from app.database.connection import get_db
 from app.database.models.order import Order
-from app.schemas.chat_schema import ChatRequest, ChatResponse, ChatSuggestion
+from app.schemas.chat_schema import (
+    ChatRequest,
+    ChatResponse,
+    ChatSuggestion,
+    SelectableOptionGroup,
+    SelectableOptionItem,
+)
 from app.services import cart_service
 from app.services.chat_service import get_chat_history, save_chat_message, to_langchain_messages
 from app.services.session_service import get_chat_session, update_session_activity
@@ -127,6 +133,23 @@ async def chat(
             "messages": graph_messages,
         }
 
+        # If customer submitted structured options from buttons/chips, update state directly
+        if payload.selected_options:
+            if "dietary" in payload.selected_options:
+                graph_input["dietary_preference"] = payload.selected_options["dietary"]
+            if "allergens" in payload.selected_options:
+                chosen_allergens = payload.selected_options["allergens"]
+                if not chosen_allergens or chosen_allergens == ["none"] or chosen_allergens == "none":
+                    graph_input["allergy_status"] = "none"
+                    graph_input["allergens"] = []
+                else:
+                    graph_input["allergy_status"] = "has_allergies"
+                    graph_input["allergens"] = (
+                        chosen_allergens
+                        if isinstance(chosen_allergens, list)
+                        else [chosen_allergens]
+                    )
+
         # Step 8: Execute the asynchronous LangGraph workflow.
         result = await graph.ainvoke(
             graph_input,
@@ -165,6 +188,37 @@ async def chat(
             if "id" in item and "name" in item
         ]
 
+        # Determine if selectable options should accompany this response
+        selectable_options = None
+        lower_resp = response_text.lower()
+        if "dietary" in lower_resp or "preference" in lower_resp or "vegetarian" in lower_resp:
+            if not result.get("dietary_preference"):
+                selectable_options = SelectableOptionGroup(
+                    key="dietary",
+                    type="single_select",
+                    options=[
+                        SelectableOptionItem(label="Vegetarian", value="veg"),
+                        SelectableOptionItem(label="Non-Vegetarian", value="non-veg"),
+                        SelectableOptionItem(label="Egg", value="egg"),
+                        SelectableOptionItem(label="No Preference", value="no-preference"),
+                    ],
+                )
+        elif "allerg" in lower_resp:
+            if result.get("allergy_status") != "none":
+                selectable_options = SelectableOptionGroup(
+                    key="allergens",
+                    type="multi_select",
+                    options=[
+                        SelectableOptionItem(label="Dairy / Milk", value="dairy/milk"),
+                        SelectableOptionItem(label="Gluten", value="gluten"),
+                        SelectableOptionItem(label="Peanuts", value="peanuts"),
+                        SelectableOptionItem(label="Tree Nuts", value="tree nuts"),
+                        SelectableOptionItem(label="Egg", value="egg"),
+                        SelectableOptionItem(label="Soy", value="soy"),
+                        SelectableOptionItem(label="None", value="none"),
+                    ],
+                )
+
         # Retrieve current cart snapshot so frontend stays synchronized.
         current_cart = None
         try:
@@ -177,6 +231,7 @@ async def chat(
             session_id=session_id,
             response=response_text,
             suggestions=suggestions,
+            options=selectable_options,
             cart=current_cart,
         )
 

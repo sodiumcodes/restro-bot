@@ -5,6 +5,7 @@ class UserInputAnalysis(BaseModel):
     """Structured interpretation of the customer's latest message."""
 
     intent: Literal[
+        "greeting",
         "recommendation",
         "menu_question",
         "general_question",

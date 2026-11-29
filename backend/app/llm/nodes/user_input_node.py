@@ -91,27 +91,25 @@ def ask_clarification(state: AgentState) -> dict[str, Any]:
     # Ask for dietary preference first.
     if dietary is None:
         response = (
-            "Do you prefer vegetarian, non-vegetarian, egg-based food, or do you have no preference?"
+            "Welcome! Do you have any dietary preferences, like vegetarian or non-vegetarian, or are you happy to explore everything?"
         )
     # Ask about allergies next.
     elif allergy_status == "unknown":
         response = (
-            "Do you have any food allergies? "
-            "If not, please say none."
+            "Got it! Do you have any food allergies we should keep in mind?"
         )
     # Ask for specific allergens if the customer hasn't named them.
     elif allergy_status == "has_allergies" and not allergens:
         response = (
-            "Which specific food allergies should I consider?"
+            "Which specific ingredients or allergies should we look out for?"
         )
     # Preferences are complete, but the customer's intent is unclear.
     elif intent == "unclear":
         response = (
-            "What would you like help with? "
-            "I can help you explore the menu or find food recommendations."
+            "I'm here to help! Would you like some recommendations, or are you looking for a specific dish?"
         )
     else:
-        response = "Could you please clarify what you're looking for?"
+        response = "Could you tell me a bit more about what you're craving today?"
 
     return {
         "response": response,
@@ -130,16 +128,15 @@ def build_retrieval_node(
 ):
 
     def retrieve_menu(state: AgentState) -> dict[str, Any]:
-
-        if not state.get("preferences_complete", False):
-            raise ValueError(
-                "Cannot retrieve menu items before preferences are complete."
-            )
+        # Default safely to no-preference so customer requests (like "pizza") are never blocked
+        dietary = state.get("dietary_preference") or "no-preference"
+        allergy_status = state.get("allergy_status") or "none"
+        allergens = state.get("allergens") or []
 
         items = retrieval_fn(
-            state["dietary_preference"],
-            state["allergy_status"],
-            state.get("allergens", []),
+            dietary,
+            allergy_status,
+            allergens,
             state.get("user_query", ""),
         )
 
@@ -160,15 +157,8 @@ def build_response_generation_node(llm):
 
         intent = state.get("intent", "unclear")
 
-        # Preference information has been collected.
-        if intent == "preference_only":
-            response_text = (
-                "Thanks for sharing your preferences! "
-                "What would you like to explore from our menu?"
-            )
-
         # Cart functionality is not connected yet.
-        elif intent == "cart_action":
+        if intent == "cart_action":
             response_text = (
                 "I can help with cart operations once that functionality is available. I haven't made any changes to your cart."
             )

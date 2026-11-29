@@ -1,7 +1,7 @@
 from decimal import Decimal
 from uuid import UUID
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -18,6 +18,8 @@ class ChatRequest(BaseModel):
         min_length=1,
         max_length=500,
     )
+    # Optional structured options selected by user (e.g. dietary or allergen choices)
+    selected_options: dict[str, Any] | None = None
 
     # Custom validator that runs BEFORE Pydantic's normal validation.
     @field_validator("message", mode="before")
@@ -36,11 +38,25 @@ class ChatSuggestion(BaseModel):
     description: str | None = None
 
 
+class SelectableOptionItem(BaseModel):
+    """An individual selectable button or chip option."""
+    label: str
+    value: str
+
+
+class SelectableOptionGroup(BaseModel):
+    """Group of selectable options presented to the user in chat."""
+    key: str  # e.g. "dietary", "allergens"
+    type: Literal["single_select", "multi_select"]
+    options: list[SelectableOptionItem]
+
+
 # Schema for the response returned by the backend to the client.
 class ChatResponse(BaseModel):
     session_id: UUID
     response: str
     suggestions: list[ChatSuggestion] = Field(default_factory=list)
+    options: SelectableOptionGroup | None = None
     cart: CartResponse | None = None
 
 class ChatMessageResponse(BaseModel):

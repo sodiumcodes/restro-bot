@@ -13,6 +13,7 @@ AllergyStatus = Literal[
     "unknown"
 ]
 Intent = Literal[
+    "greeting",
     "recommendation",
     "menu_question",
     "general_question",
