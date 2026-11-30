@@ -79,7 +79,8 @@ def _build_response( session_id: UUID, version: int, lines_data: list[dict], db:
                 quantity=l["quantity"],
                 unit_price=Decimal(str(item.price)),
                 line_total=line_tot,
-                special_request=l.get("special_request")
+                special_request=l.get("special_request"),
+                allergens=item.allergens or [],
             )
         )
 

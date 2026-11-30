@@ -51,6 +51,7 @@ class CartLineResponse(BaseModel):
     unit_price: Decimal
     line_total: Decimal
     special_request: str | None = None
+    allergens: list[str] = Field(default_factory=list)
 
 class CartResponse(BaseModel):
     """Full cart response including optimistic concurrency version and totals."""

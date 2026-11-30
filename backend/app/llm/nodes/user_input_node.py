@@ -1,6 +1,14 @@
 import json
 from typing import Any, Callable
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from app.core.constants import (
+    DEFAULT_DIETARY_PREFERENCE,
+    DEFAULT_ALLERGY_STATUS,
+    DEFAULT_ALLERGENS,
+    DEFAULT_ALLERGENS_CONFIRMED,
+    DEFAULT_DIETARY_ASKED,
+    DEFAULT_ALLERGENS_ASKED,
+)
 from app.llm.models import UserInputAnalysis
 from app.llm.state import AgentState
 from app.llm.prompts import USER_INPUT_PROMPT, RESPONSE_GENERATION_PROMPT
@@ -24,54 +32,45 @@ def build_user_input_node(llm):
             SystemMessage(content=USER_INPUT_PROMPT),
             HumanMessage(content=user_query),
         ])
-
-        # Preserve existing dietary preference unless updated.
-        dietary = (
-            result.dietary_preference
-            if result.dietary_preference is not None
-            else state.get("dietary_preference")
-        )
-
-        # Preserve existing allergy information unless explicitly updated.
-        allergy_status = state.get("allergy_status", "unknown")
-        allergens = state.get("allergens", [])
+        # Preserve existing dietary preference unless updated by customer
+        dietary_asked = state.get("dietary_asked", DEFAULT_DIETARY_ASKED)
+        if result.dietary_preference is not None:
+            dietary = result.dietary_preference
+            dietary_asked = True
+        else:
+            dietary = state.get("dietary_preference", DEFAULT_DIETARY_PREFERENCE)
+        # Preserve existing allergy information unless explicitly updated
+        allergy_status = state.get("allergy_status", DEFAULT_ALLERGY_STATUS)
+        allergens = state.get("allergens", DEFAULT_ALLERGENS)
+        allergens_confirmed = state.get("allergens_confirmed", DEFAULT_ALLERGENS_CONFIRMED)
+        allergens_asked = state.get("allergens_asked", DEFAULT_ALLERGENS_ASKED)
 
         if result.allergy_status == "none":
             allergy_status = "none"
             allergens = []
+            allergens_confirmed = True
+            allergens_asked = True
 
         elif result.allergy_status == "has_allergies":
             allergy_status = "has_allergies"
+            allergens_confirmed = True
+            allergens_asked = True
 
             if result.allergens is not None:
                 allergens = list(
                     dict.fromkeys(allergens + result.allergens)
                 )
 
-        elif result.allergy_status == "unknown":
-            # Unknown in the latest extraction does not erase
-            # previously collected allergy information.
-            pass
-
-        # Both dietary preference and allergy information
-        # must be known before menu retrieval.
-        preferences_complete = (
-            dietary is not None
-            and (
-                allergy_status == "none"
-                or (
-                    allergy_status == "has_allergies"
-                    and bool(allergens)
-                )
-            )
-        )
-
+        # Sensible defaults mean recommendations are never blocked
         return {
             "intent": result.intent,
             "dietary_preference": dietary,
             "allergy_status": allergy_status,
             "allergens": allergens,
-            "preferences_complete": preferences_complete,
+            "allergens_confirmed": allergens_confirmed,
+            "dietary_asked": dietary_asked,
+            "allergens_asked": allergens_asked,
+            "preferences_complete": True,
         }
 
     return process_user_input
@@ -82,34 +81,8 @@ def build_user_input_node(llm):
 # --------------------------------------------------
 
 def ask_clarification(state: AgentState) -> dict[str, Any]:
-
-    dietary = state.get("dietary_preference")
-    allergy_status = state.get("allergy_status", "unknown")
-    allergens = state.get("allergens", [])
-    intent = state.get("intent", "unclear")
-
-    # Ask for dietary preference first.
-    if dietary is None:
-        response = (
-            "Welcome! Do you have any dietary preferences, like vegetarian or non-vegetarian, or are you happy to explore everything?"
-        )
-    # Ask about allergies next.
-    elif allergy_status == "unknown":
-        response = (
-            "Got it! Do you have any food allergies we should keep in mind?"
-        )
-    # Ask for specific allergens if the customer hasn't named them.
-    elif allergy_status == "has_allergies" and not allergens:
-        response = (
-            "Which specific ingredients or allergies should we look out for?"
-        )
-    # Preferences are complete, but the customer's intent is unclear.
-    elif intent == "unclear":
-        response = (
-            "I'm here to help! Would you like some recommendations, or are you looking for a specific dish?"
-        )
-    else:
-        response = "Could you tell me a bit more about what you're craving today?"
+    # General clarification node that never forces dietary or allergy questions
+    response = "I'm here to help! What can I get for you today, or would you like to hear about our favorites?"
 
     return {
         "response": response,
@@ -129,13 +102,16 @@ def build_retrieval_node(
 
     def retrieve_menu(state: AgentState) -> dict[str, Any]:
         # Default safely to no-preference so customer requests (like "pizza") are never blocked
-        dietary = state.get("dietary_preference") or "no-preference"
-        allergy_status = state.get("allergy_status") or "none"
-        allergens = state.get("allergens") or []
+        dietary = state.get("dietary_preference", DEFAULT_DIETARY_PREFERENCE)
+        allergy_status = state.get("allergy_status", DEFAULT_ALLERGY_STATUS)
+        allergens = state.get("allergens", DEFAULT_ALLERGENS)
+
+        # Map "unknown" allergy status to "none" for retrieval filtering so no exclusion filter is applied
+        effective_allergy_status = "none" if allergy_status == "unknown" else allergy_status
 
         items = retrieval_fn(
             dietary,
-            allergy_status,
+            effective_allergy_status,
             allergens,
             state.get("user_query", ""),
         )
@@ -156,6 +132,8 @@ def build_response_generation_node(llm):
     def generate_response(state: AgentState) -> dict[str, Any]:
 
         intent = state.get("intent", "unclear")
+        dietary_asked = state.get("dietary_asked", False)
+        options = None
 
         # Cart functionality is not connected yet.
         if intent == "cart_action":
@@ -164,13 +142,45 @@ def build_response_generation_node(llm):
             )
 
         else:
+            retrieved = state.get("retrieved_items", []) or []
             menu_context = json.dumps(
-                state.get("retrieved_items", []),
+                retrieved,
                 ensure_ascii=False,
                 default=str,
             )
 
             user_query = state.get("user_query", "")
+
+            # Dietary JIT: only ask if candidate items span multiple dietary variants and no preference is set yet
+            candidate_veg = {
+                ("veg" if item.get("veg_type") in ("veg", "vegan") else item.get("veg_type"))
+                for item in retrieved
+                if item.get("veg_type")
+            }
+
+            ask_dietary = (
+                state.get("dietary_preference", "no-preference") == "no-preference"
+                and not dietary_asked
+                and len(candidate_veg) > 1
+            )
+
+            jit_instruction = ""
+            if ask_dietary:
+                dietary_asked = True
+                jit_instruction = (
+                    "\n\nInstruction: Candidate dishes exist in multiple dietary variants (both veg and non-veg). "
+                    "Warmly ask whether they prefer veg, non-veg, or egg."
+                )
+                options = {
+                    "key": "dietary",
+                    "type": "single_select",
+                    "options": [
+                        {"label": "Vegetarian", "value": "veg"},
+                        {"label": "Non-Vegetarian", "value": "non-veg"},
+                        {"label": "Egg", "value": "egg"},
+                        {"label": "No Preference", "value": "no-preference"},
+                    ],
+                }
 
             response = llm.invoke([
                 SystemMessage(content=RESPONSE_GENERATION_PROMPT),
@@ -185,6 +195,7 @@ def build_response_generation_node(llm):
                         f"{state.get('allergy_status')}\n"
                         f"Allergens: "
                         f"{state.get('allergens', [])}"
+                        f"{jit_instruction}"
                     )
                 ),
             ])
@@ -194,9 +205,14 @@ def build_response_generation_node(llm):
             if not isinstance(response_text, str):
                 response_text = str(response_text)
 
-        return {
+        result_payload = {
             "response": response_text,
             "messages": [AIMessage(content=response_text)],
+            "dietary_asked": dietary_asked,
         }
+        if options is not None:
+            result_payload["options"] = options
+
+        return result_payload
 
     return generate_response
