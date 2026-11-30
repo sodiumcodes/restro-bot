@@ -20,6 +20,7 @@ export default function OrderingPage() {
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [completedOrder, setCompletedOrder] = useState(null);
+  const [appliedPreferences, setAppliedPreferences] = useState({ dietary: null, allergens: [] });
 
   const messagesEndRef = useRef(null);
 
@@ -41,21 +42,40 @@ export default function OrderingPage() {
       .catch((err) => console.error("Could not load message history", err));
   }, [sessionId, refreshCart]);
 
-  // Send user message, stream response, and update suggestions and cart
-  const handleSendMessage = async (e) => {
-    e?.preventDefault();
-    const text = inputValue.trim();
+  // Send user message, stream response, and update suggestions, options, and cart
+  const handleSendMessage = async (textOrEvent, selectedOptions = null) => {
+    if (textOrEvent?.preventDefault) textOrEvent.preventDefault();
+    const text = (typeof textOrEvent === "string" ? textOrEvent : inputValue).trim();
     if (!text || sending || isClosed) return;
 
-    setInputValue("");
+    if (typeof textOrEvent !== "string") setInputValue("");
     setMessages((prev) => [...prev, { role: "user", content: text }]);
     setSending(true);
 
+    if (selectedOptions?.dietary) {
+      setAppliedPreferences((prev) => ({
+        ...prev,
+        dietary: selectedOptions.dietary === "no-preference" ? null : selectedOptions.dietary,
+      }));
+    }
+    if (selectedOptions?.allergens) {
+      const list = Array.isArray(selectedOptions.allergens) ? selectedOptions.allergens : [selectedOptions.allergens];
+      setAppliedPreferences((prev) => ({
+        ...prev,
+        allergens: list.includes("none") ? [] : list,
+      }));
+    }
+
     try {
-      const res = await sendChatMessage(sessionId, text);
+      const res = await sendChatMessage(sessionId, text, selectedOptions);
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: res.response, suggestions: res.suggestions || [] },
+        {
+          role: "assistant",
+          content: res.response,
+          suggestions: res.suggestions || [],
+          options: res.options || null,
+        },
       ]);
       if (res.cart) syncCart(res.cart);
     } catch (err) {
@@ -67,6 +87,67 @@ export default function OrderingPage() {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleSelectOption = (label, optionData) => {
+    handleSendMessage(label, optionData);
+  };
+
+  const handleClearDietary = () => {
+    handleSendMessage("I have no dietary preference", { dietary: "no-preference" });
+    setAppliedPreferences((p) => ({ ...p, dietary: null }));
+  };
+
+  const handleClearAllergen = (allergen) => {
+    const updated = appliedPreferences.allergens.filter((a) => a !== allergen);
+    setAppliedPreferences((p) => ({ ...p, allergens: updated }));
+    handleSendMessage(`Remove allergy for ${allergen}`, {
+      allergens: updated.length === 0 ? ["none"] : updated,
+    });
+  };
+
+  // Add item to cart with Requirement 4.1 allergen info and interactive options
+  const handleAddItem = async (itemId) => {
+    let matchedItem = null;
+    for (const msg of messages) {
+      const found = msg.suggestions?.find((s) => s.item_id === itemId);
+      if (found) {
+        matchedItem = found;
+        break;
+      }
+    }
+    const name = matchedItem?.name || "Item";
+    const itemAllergens = matchedItem?.allergens || [];
+
+    await addItem(itemId, 1);
+
+    let allergenText = "";
+    let options = null;
+
+    if (itemAllergens.length > 0) {
+      allergenText = `Added ${name} to your cart.\nContains: ${itemAllergens.join(", ")}.`;
+      options = {
+        key: "allergens",
+        type: "multi_select",
+        options: itemAllergens
+          .map((a) => ({ label: a, value: a.toLowerCase() }))
+          .concat([{ label: "None", value: "none" }]),
+      };
+    } else {
+      allergenText = `Added ${name} to your cart.\nNo allergens listed in the menu data.`;
+    }
+
+    const conflicts = appliedPreferences.allergens.filter((a) =>
+      itemAllergens.map((x) => x.toLowerCase()).includes(a.toLowerCase())
+    );
+    if (conflicts.length > 0) {
+      allergenText = `⚠️ Warning: ${name} contains ${conflicts.join(", ")} which matches your reported allergy!\n` + allergenText;
+    }
+
+    setMessages((prev) => [
+      ...prev,
+      { role: "assistant", content: allergenText, options },
+    ]);
   };
 
   const cartCount = cart.lines?.reduce((sum, item) => sum + item.quantity, 0) || 0;
@@ -144,13 +225,33 @@ export default function OrderingPage() {
                   <ChatMessage
                     key={idx}
                     message={m}
-                    onAddSuggestion={(itemId) => addItem(itemId, 1)}
+                    onAddSuggestion={handleAddItem}
+                    onSelectOption={handleSelectOption}
                     disabled={sending || isClosed}
                   />
                 ))}
                 {sending && <TypingIndicator />}
                 <div ref={messagesEndRef} />
               </div>
+
+              {/* Active applied preferences chips bar */}
+              {(appliedPreferences.dietary || appliedPreferences.allergens.length > 0) && (
+                <div className="px-3 py-1.5 bg-gray-50 border-t border-gray-200 flex flex-wrap items-center gap-1.5 text-xs text-gray-600">
+                  <span className="font-semibold text-gray-500 text-[11px]">Active Filters:</span>
+                  {appliedPreferences.dietary && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-medium border border-indigo-200">
+                      {appliedPreferences.dietary}
+                      <button type="button" onClick={handleClearDietary} className="hover:text-red-500 font-bold ml-0.5" title="Clear dietary preference">✕</button>
+                    </span>
+                  )}
+                  {appliedPreferences.allergens.map((alg) => (
+                    <span key={alg} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[11px] font-medium border border-amber-200">
+                      No {alg}
+                      <button type="button" onClick={() => handleClearAllergen(alg)} className="hover:text-red-500 font-bold ml-0.5" title="Remove allergen filter">✕</button>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <form onSubmit={handleSendMessage} className="p-3 border-t border-gray-200 bg-gray-50 flex gap-2">
                 <input
