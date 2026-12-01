@@ -26,6 +26,7 @@ from app.core.constants import (
 from app.core.guardrails import validate_input, validate_output
 from app.core.rate_limit import chat_limiter
 from app.database.connection import get_db
+from app.database.models.cafe import Cafe
 from app.database.models.order import Order
 from app.schemas.chat_schema import (
     ChatRequest,
@@ -137,10 +138,15 @@ async def chat(
 
             graph_messages = to_langchain_messages(history)
 
-        # Step 7: Prepare the graph input with initial defaults if new thread
+        # Step 7: Prepare the graph input with cafe context and initial defaults if new thread
+        cafe = db.get(Cafe, chat_session.cafe_id) if getattr(chat_session, "cafe_id", None) else None
         graph_input = {
             "user_query": payload.message,
             "messages": graph_messages,
+            "cafe_id": getattr(chat_session, "cafe_id", ""),
+            "cafe_name": cafe.name if cafe else "our cafe",
+            "cafe_tagline": cafe.tagline if cafe else None,
+            "cafe_cuisine": cafe.cuisine if cafe else None,
         }
         if not graph_state.values:
             graph_input.update({
@@ -204,7 +210,8 @@ async def chat(
                 item_id=item["id"],
                 name=item["name"],
                 price=item["price"],
-                veg_type=item.get("veg_type"),
+                diet_label=item.get("diet_label"),
+                image_url=item.get("image_url"),
                 description=item.get("description"),
             )
             for item in raw_items

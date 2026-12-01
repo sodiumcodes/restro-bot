@@ -29,5 +29,5 @@ MENU_ALLERGENS: list[str] = [
     "tree nuts",
 ]
 
-# Valid dietary types in the menu
-MENU_VEG_TYPES: list[str] = ["veg", "non-veg", "vegan", "egg"]
+# Valid internal diet classification labels inferred from menu descriptions
+DIET_LABELS: list[str] = ["veg", "non_veg", "egg", "unclear"]
