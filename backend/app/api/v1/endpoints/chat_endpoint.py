@@ -36,7 +36,15 @@ from app.schemas.chat_schema import (
 )
 from app.services import cart_service
 from app.services.chat_service import get_chat_history, save_chat_message, to_langchain_messages
-from app.services.session_service import get_chat_session, update_session_activity
+from app.services.session_service import (
+    get_chat_session,
+    validate_session_active,
+    update_session_activity,
+    SessionNotFoundError,
+    SessionExpiredError,
+    SessionCompletedError,
+    SessionClosedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,32 +75,26 @@ async def chat(
             raise HTTPException(status_code=400, detail=refusal_or_error)
         return ChatResponse(session_id=session_id, response=refusal_or_error)
 
-    # Step 1: Validate the customer session.
-    chat_session = get_chat_session(
-        db=db,
-        session_id=session_id,
-    )
-
-    if chat_session is None:
+    # Step 1: Validate the customer session and check idle expiry / completion status.
+    try:
+        chat_session = validate_session_active(db=db, session_id=session_id, slide_activity=True)
+    except SessionNotFoundError:
         raise HTTPException(
             status_code=404,
             detail="Chat session not found.",
         )
-
-    # Step 2: Prevent further chat after an order is placed.
-    order_exists = db.scalar(
-        select(Order.id)
-        .where(Order.session_id == session_id)
-        .limit(1)
-    )
-
-    if order_exists:
+    except SessionExpiredError as e:
+        raise HTTPException(
+            status_code=410,
+            detail=str(e),
+        )
+    except (SessionCompletedError, SessionClosedError) as e:
         raise HTTPException(
             status_code=409,
-            detail="This ordering session has already been completed.",
+            detail=str(e),
         )
 
-    # Step 3: Persist the customer's message.
+    # Step 2: Persist the customer's message.
     save_chat_message(
         db=db,
         session_id=session_id,

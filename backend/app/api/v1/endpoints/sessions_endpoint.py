@@ -17,7 +17,16 @@ from app.database.models.order import Order
 from app.schemas.chat_schema import ChatHistoryResponse, ChatMessageResponse
 from app.schemas.session_schema import SessionCreateResponse, SessionStatusResponse
 from app.services.chat_service import get_chat_history
-from app.services.session_service import create_chat_session, get_chat_session
+from app.services.session_service import (
+    create_chat_session,
+    get_chat_session,
+    close_chat_session,
+    validate_session_active,
+    SessionNotFoundError,
+    SessionExpiredError,
+    SessionCompletedError,
+    SessionClosedError,
+)
 
 
 @router.post(
@@ -49,28 +58,54 @@ def get_session(
 ) -> SessionStatusResponse:
     """Retrieve the current status of a customer session."""
 
-    chat_session = get_chat_session(
-        db=db,
-        session_id=session_id,
-    )
-
-    if chat_session is None:
+    try:
+        chat_session = validate_session_active(db=db, session_id=session_id, slide_activity=False)
+        return SessionStatusResponse(
+            session_id=chat_session.id,
+            status=chat_session.status,
+        )
+    except SessionNotFoundError:
         raise HTTPException(
             status_code=404,
             detail="Chat session not found.",
         )
+    except SessionExpiredError:
+        return SessionStatusResponse(
+            session_id=session_id,
+            status="expired",
+        )
+    except SessionCompletedError:
+        return SessionStatusResponse(
+            session_id=session_id,
+            status="completed",
+        )
+    except SessionClosedError:
+        return SessionStatusResponse(
+            session_id=session_id,
+            status="closed",
+        )
 
-    # An existing order means the ordering session is closed.
-    order_exists = db.scalar(
-        select(Order.id)
-        .where(Order.session_id == session_id)
-        .limit(1)
-    )
 
-    return SessionStatusResponse(
-        session_id=chat_session.id,
-        status="closed" if order_exists else "active",
-    )
+@router.post(
+    "/{session_id}/close",
+    response_model=SessionStatusResponse,
+)
+def close_session(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+) -> SessionStatusResponse:
+    """Idempotently close an active customer session."""
+    try:
+        chat_session = close_chat_session(db=db, session_id=session_id)
+        return SessionStatusResponse(
+            session_id=chat_session.id,
+            status=chat_session.status,
+        )
+    except SessionNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail="Chat session not found.",
+        )
 
 
 @router.get(

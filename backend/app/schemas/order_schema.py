@@ -46,4 +46,5 @@ class OrderResponse(BaseModel):
     contact: str | None = None
     total: Decimal
     items: list[OrderItemResponse]
+    access_token: str | None = None
     message: str = "Your order is placed. Our staff will share the final bill and payment QR with you."

@@ -3,16 +3,19 @@
 import { useState, useEffect, useRef } from "react";
 import { useSession } from "../hooks/useSession";
 import { useCart } from "../hooks/useCart";
-import { getSessionMessages, sendChatMessage } from "../lib/api";
+import { getSessionMessages, sendChatMessage, closeSession } from "../lib/api";
 import ChatMessage, { TypingIndicator } from "../components/ChatMessage";
 import CartPanel from "../components/CartPanel";
 import OrderModal from "../components/OrderModal";
 import OrderConfirmation from "../components/OrderConfirmation";
+import OrderHistoryModal from "../components/OrderHistoryModal";
+
+const RECENT_ORDERS_KEY = "cafe_customer_orders";
 
 // Primary ordering page managing chat history, cart synchronization, and checkout flow
 export default function OrderingPage() {
   const { sessionId, isClosed, setIsClosed, loading: sessionLoading, error: sessionError, refreshSession } = useSession();
-  const { cart, staleNotice, refreshCart, syncCart, addItem, updateItem, removeItem } = useCart(sessionId);
+  const { cart, staleNotice, refreshCart, syncCart, addItem, updateItem, removeItem, resetCart } = useCart(sessionId);
 
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState("");
@@ -21,8 +24,23 @@ export default function OrderingPage() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [completedOrder, setCompletedOrder] = useState(null);
   const [appliedPreferences, setAppliedPreferences] = useState({ dietary: null, allergens: [] });
+  const [recentOrders, setRecentOrders] = useState([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const messagesEndRef = useRef(null);
+
+  // Load recent orders from localStorage
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(RECENT_ORDERS_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) setRecentOrders(parsed);
+      }
+    } catch (e) {
+      console.warn("Could not load recent orders", e);
+    }
+  }, []);
 
   // Auto-scroll chat view to bottom when new messages or typing indicators appear
   useEffect(() => {
@@ -43,6 +61,25 @@ export default function OrderingPage() {
   }, [sessionId, refreshCart]);
 
   // Send user message, stream response, and update suggestions, options, and cart
+  const handleStartNewOrder = async () => {
+    if (sessionId) {
+      try {
+        await closeSession(sessionId);
+      } catch (e) {
+        console.warn("Failed to close session on server", e);
+      }
+    }
+    setCompletedOrder(null);
+    setIsClosed(false);
+    setMessages([]);
+    setAppliedPreferences({ dietary: null, allergens: [] });
+    setCartOpen(false);
+    setCheckoutOpen(false);
+    setHistoryOpen(false);
+    resetCart();
+    refreshSession();
+  };
+
   const handleSendMessage = async (textOrEvent, selectedOptions = null) => {
     if (textOrEvent?.preventDefault) textOrEvent.preventDefault();
     const text = (typeof textOrEvent === "string" ? textOrEvent : inputValue).trim();
@@ -79,7 +116,16 @@ export default function OrderingPage() {
       ]);
       if (res.cart) syncCart(res.cart);
     } catch (err) {
-      if (err.status === 409) setIsClosed(true);
+      if (err.status === 409 || err.status === 410) {
+        setIsClosed(true);
+        if (err.status === 410) {
+          setMessages((prev) => [
+            ...prev,
+            { role: "assistant", content: "Your visit timed out after a period of inactivity. Please start a new order to continue!" },
+          ]);
+          return;
+        }
+      }
       setMessages((prev) => [
         ...prev,
         { role: "assistant", content: err.message || "Unable to process message right now." },
@@ -191,26 +237,37 @@ export default function OrderingPage() {
           <h1 className="text-base font-bold text-gray-900 leading-tight">Cafe Assistant</h1>
           <p className="text-[11px] text-gray-500">{isClosed ? "Ordering completed" : "Ask for recommendations or dishes"}</p>
         </div>
-        {!isClosed && !completedOrder && (
-          <button
-            type="button"
-            onClick={() => setCartOpen((prev) => !prev)}
-            className="relative px-3 py-1.5 text-xs font-semibold text-indigo-600 bg-indigo-50 border border-indigo-200 rounded-lg sm:hidden"
-          >
-            Cart {cartCount > 0 && <span className="ml-1 px-1.5 py-0.2 bg-indigo-600 text-white rounded-full text-[10px]">{cartCount}</span>}
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {recentOrders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="relative px-2.5 py-1 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 border border-gray-300 rounded-lg transition-colors flex items-center gap-1.5"
+            >
+              <span>My Orders</span>
+              <span className="px-1.5 py-0.2 bg-gray-700 text-white rounded-full text-[10px] font-bold">
+                {recentOrders.length}
+              </span>
+            </button>
+          )}
+          {!isClosed && !completedOrder && (
+            <button
+              type="button"
+              onClick={() => setCartOpen((prev) => !prev)}
+              className="relative px-3 py-1.5 text-xs font-semibold text-indigo-600 bg-indigo-50 border border-indigo-200 rounded-lg sm:hidden"
+            >
+              Cart {cartCount > 0 && <span className="ml-1 px-1.5 py-0.2 bg-indigo-600 text-white rounded-full text-[10px]">{cartCount}</span>}
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Main chat & cart layout */}
       <div className="flex flex-1 overflow-hidden">
-        {completedOrder || isClosed ? (
+        {completedOrder ? (
           <OrderConfirmation
-            order={completedOrder || { order_id: "Completed", order_type: "dine_in", items: cart.lines, total: cart.total }}
-            onReset={() => {
-              setCompletedOrder(null);
-              refreshSession();
-            }}
+            order={completedOrder}
+            onReset={handleStartNewOrder}
           />
         ) : (
           <>
@@ -296,8 +353,34 @@ export default function OrderingPage() {
           setCheckoutOpen(false);
           setCompletedOrder(order);
           setIsClosed(true);
+
+          // Save completed order info to localStorage for order history popup
+          try {
+            const summary = {
+              order_id: order.order_id,
+              access_token: order.access_token,
+              order_type: order.order_type,
+              table_number: order.table_number,
+              contact: order.contact,
+              total: order.total,
+              created_at: new Date().toISOString(),
+            };
+            setRecentOrders((prev) => {
+              const updated = [summary, ...prev.filter((o) => o.order_id !== order.order_id)].slice(0, 10);
+              window.localStorage.setItem(RECENT_ORDERS_KEY, JSON.stringify(updated));
+              return updated;
+            });
+          } catch (e) {
+            console.warn("Could not save order to local storage", e);
+          }
         }}
         onStaleCart={(freshCart) => syncCart(freshCart)}
+      />
+
+      <OrderHistoryModal
+        isOpen={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        orders={recentOrders}
       />
     </div>
   );

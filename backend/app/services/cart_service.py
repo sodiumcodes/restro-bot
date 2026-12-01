@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from app.core.config import settings
 from app.database.models import Cart, ChatSession, MenuItem, Order
+from app.services import session_service
 from app.services.session_service import SessionNotFoundError
 from app.schemas.cart_schema import CartLineResponse, CartResponse
 
@@ -15,6 +16,9 @@ class CartError(Exception):
     
 class SessionClosedError(CartError):
     """Raised when an order has already been placed for the session."""
+
+class SessionExpiredError(CartError):
+    """Raised when the session has expired due to inactivity."""
 
 class MenuItemError(CartError):
     """Raised when a menu item is invalid, unavailable, or violates cart limits."""
@@ -27,15 +31,15 @@ class StaleCartVersionError(CartError):
         super().__init__("Stale cart version.")
 
 def _validate_session(db: Session, session_id: UUID) -> None:
-    """Verify that the session exists and has not already placed an order."""
-
-    # Check whether the requested chat session exists.
-    if not db.scalar(select(ChatSession.id).where(ChatSession.id == session_id)):
+    """Verify that the session exists, is active, and has not timed out or completed."""
+    try:
+        session_service.validate_session_active(db, session_id, slide_activity=True)
+    except session_service.SessionNotFoundError:
         raise SessionNotFoundError(f"Session {session_id} not found.")
-
-    # A session cannot modify its cart after placing an order.
-    if db.scalar(select(Order.id).where(Order.session_id == session_id).limit(1)):
-        raise SessionClosedError("Order already placed for this session.")
+    except session_service.SessionExpiredError as e:
+        raise SessionExpiredError(str(e))
+    except (session_service.SessionCompletedError, session_service.SessionClosedError) as e:
+        raise SessionClosedError(str(e))
 
 def _build_response( session_id: UUID, version: int, lines_data: list[dict], db: Session )-> CartResponse:
     """Build the cart response using current menu item details and DB prices."""
