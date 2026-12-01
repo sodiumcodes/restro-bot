@@ -12,6 +12,7 @@ from app.services.order_service import (
     EmptyCartError,
     IdempotencyConflictError,
     OrderSessionClosedError,
+    OrderSessionExpiredError,
     OrderSessionNotFoundError,
     OrderNotFoundError,
     OrderForbiddenError,
@@ -23,6 +24,8 @@ def _handle_order_error(e: Exception) -> None:
     # Map domain exceptions to standard HTTP error responses
     if isinstance(e, StaleCartError):
         raise HTTPException(status_code=409, detail=e.current_cart.model_dump(mode="json"))
+    if isinstance(e, OrderSessionExpiredError):
+        raise HTTPException(status_code=410, detail=str(e))
     if isinstance(e, (ItemUnavailableError, IdempotencyConflictError, OrderSessionClosedError, OrderCancelError)):
         raise HTTPException(status_code=409, detail=str(e))
     if isinstance(e, (OrderSessionNotFoundError, OrderNotFoundError)):

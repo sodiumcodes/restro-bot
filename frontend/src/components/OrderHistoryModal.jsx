@@ -40,6 +40,7 @@ export default function OrderHistoryModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="w-full max-w-md bg-white rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[85vh]">
+        {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200">
           <h3 className="text-sm font-bold text-gray-900">
             {selectedOrder ? `Order #${selectedOrder.order_id}` : "My Orders"}
@@ -60,6 +61,7 @@ export default function OrderHistoryModal({
           </button>
         </div>
 
+        {/* Content */}
         <div className="p-4 overflow-y-auto flex-1 text-xs">
           {fetchError && (
             <div className="mb-3 p-2.5 bg-red-50 text-red-700 rounded-lg border border-red-200">
@@ -111,7 +113,6 @@ export default function OrderHistoryModal({
                   </div>
                 ))}
               </div>
-
               {selectedOrder.status === "placed" && (
                 <div className="pt-1">
                   <CancelOrderButton

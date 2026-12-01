@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # Session and order lifecycle configuration
     SESSION_IDLE_TTL_MINUTES: int = 120
     ORDER_CANCEL_WINDOW_SECONDS: int = 120
-
+    
     # Data retention
     RETENTION_DAYS: int = 30
 

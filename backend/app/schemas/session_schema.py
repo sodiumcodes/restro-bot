@@ -8,4 +8,4 @@ class SessionCreateResponse(BaseModel):
 
 class SessionStatusResponse(BaseModel):
     session_id: UUID
-    status: Literal["active", "closed"]
+    status: Literal["active", "completed", "closed", "expired"]

@@ -5,12 +5,12 @@ DietaryPreference = Literal[
     "veg",
     "non-veg",
     "egg",
-    "no-preference"
+    "no-preference",
 ]
 AllergyStatus = Literal[
     "has_allergies",
     "none",
-    "unknown"
+    "unknown",
 ]
 Intent = Literal[
     "greeting",
@@ -22,7 +22,7 @@ Intent = Literal[
     "unclear",
 ]
 
-class AgentState(TypedDict):
+class AgentState(TypedDict, total=False):
     # Conversation history
     messages: Annotated[list, add_messages]
 
@@ -32,10 +32,15 @@ class AgentState(TypedDict):
     # Customer intent
     intent: Intent
     
-    # User preferences
-    dietary_preference: DietaryPreference | None
+    # User preferences initialized with sensible defaults
+    dietary_preference: DietaryPreference
     allergy_status: AllergyStatus
     allergens: list[str]
+    allergens_confirmed: bool
+
+    # Just-in-time question flags
+    dietary_asked: bool
+    allergens_asked: bool
 
     # Workflow information
     preferences_complete: bool
@@ -45,3 +50,6 @@ class AgentState(TypedDict):
 
     # Final chatbot response
     response: str
+
+    # Selectable options attached to response
+    options: dict | None

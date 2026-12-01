@@ -3,7 +3,11 @@ from uuid import UUID, uuid4
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
+    ForeignKey,
+    Integer,
+    String,
     func,
     text,
 )
@@ -22,10 +26,30 @@ if TYPE_CHECKING:
 class ChatSession(Base):
     __tablename__ = "sessions"
 
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'completed', 'closed', 'expired')",
+            name="ck_sessions_status",
+        ),
+    )
+
     id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="active",
+        server_default=text("'active'"),
+        nullable=False,
+    )
+
+    active_order_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("orders.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -53,6 +77,7 @@ class ChatSession(Base):
 
     orders: Mapped[list["Order"]] = relationship(
         back_populates="session",
+        foreign_keys="[Order.session_id]",
     )
 
     idempotency_records: Mapped[list["OrderIdempotency"]] = relationship(

@@ -72,9 +72,16 @@ class Order(Base):
         autoincrement=True,
     )
 
-    session_id: Mapped[UUID] = mapped_column(
-        ForeignKey("sessions.id"),
+    session_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    access_token: Mapped[str] = mapped_column(
+        Text,
         nullable=False,
+        default="",
+        server_default=text("''"),
     )
 
     access_token: Mapped[str] = mapped_column(
@@ -124,6 +131,7 @@ class Order(Base):
 
     session: Mapped["ChatSession"] = relationship(
         back_populates="orders",
+        foreign_keys=[session_id],
     )
 
     items: Mapped[list["OrderItem"]] = relationship(

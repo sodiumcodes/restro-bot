@@ -43,6 +43,7 @@ async function request(path, options = {}, timeoutMs = 8000) {
 // Session endpoints
 export const createSession = () => request("/sessions", { method: "POST" });
 export const getSessionStatus = (sessionId) => request(`/sessions/${sessionId}`);
+export const closeSession = (sessionId) => request(`/sessions/${sessionId}/close`, { method: "POST" });
 export const getSessionMessages = (sessionId) => request(`/sessions/${sessionId}/messages`);
 
 // Chat endpoint returning assistant message, suggestions, and cart snapshot

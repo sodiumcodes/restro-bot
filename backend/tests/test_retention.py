@@ -56,6 +56,7 @@ def test_session_isolation_prevents_cross_session_access():
 
     # Session A does not exist in DB check
     db.scalar.return_value = None
+    db.execute.return_value.scalar_one_or_none.return_value = None
 
     with pytest.raises(cart_service.SessionNotFoundError):
         cart_service.get_cart(db, session_id=session_a)
