@@ -49,11 +49,8 @@ def build_menu_filters(
             MenuItem.veg_type.in_(["veg", "vegan", "egg"])
         )
 
-    elif dietary_preference == "non-veg":
-        # Non-vegetarian customers can consider all food types.
-        pass
-
-    elif dietary_preference == "no-preference":
+    elif dietary_preference in ("non-veg", "no-preference", None, ""):
+        # Non-vegetarian and default no-preference customers can consider all food types.
         pass
 
     else:
@@ -75,12 +72,10 @@ def build_menu_filters(
                 "Specific allergens are required for allergy filtering."
             )
 
-        # Unknown allergen information is not considered safe.
+        # Exclude items containing any reported allergen.
         conditions.append(
             MenuItem.allergens.is_not(None)
         )
-
-        # Exclude items containing any reported allergen.
         conditions.append(
             ~MenuItem.allergens.overlap(normalized_allergens)
         )

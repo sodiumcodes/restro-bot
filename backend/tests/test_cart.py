@@ -1,15 +1,23 @@
 """Tests for cart service covering mutations, DB pricing, concurrency, and validation."""
+from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock
 from uuid import uuid4
 import pytest
-from app.database.models import Cart, MenuItem
+from app.database.models import Cart, ChatSession, MenuItem
 from app.services import cart_service
 
 
 def _mock_db(item=None, order_exists=False, session_exists=True, cart=None):
     db = MagicMock()
     # Mock session and existing order checks
+    session_obj = ChatSession(
+        id=uuid4(),
+        status="completed" if order_exists else "active",
+        last_active=datetime.now(timezone.utc)
+    ) if session_exists else None
+
+    db.execute.return_value.scalar_one_or_none.return_value = session_obj
     db.scalar.side_effect = lambda stmt: (
         (uuid4() if session_exists else None) if "sessions" in str(stmt).lower()
         else ((1 if order_exists else None) if "orders" in str(stmt).lower() else None)

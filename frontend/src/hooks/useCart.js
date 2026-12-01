@@ -59,5 +59,10 @@ export function useCart(sessionId) {
   const removeItem = (itemId) =>
     handleMutation(() => removeCartItem(sessionId, itemId, cart.version));
 
-  return { cart, loading, staleNotice, refreshCart, syncCart, addItem, updateItem, removeItem };
+  const resetCart = useCallback(() => {
+    setCart({ lines: [], total: "0.00", version: 1 });
+    setStaleNotice(null);
+  }, []);
+
+  return { cart, loading, staleNotice, refreshCart, syncCart, addItem, updateItem, removeItem, resetCart };
 }

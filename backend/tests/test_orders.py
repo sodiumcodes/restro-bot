@@ -1,15 +1,23 @@
 """Tests for order placement, validation, snapshots, and idempotency."""
+from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import MagicMock
 from uuid import uuid4
 import pytest
-from app.database.models import Cart, MenuItem, Order, OrderIdempotency
+from app.database.models import Cart, ChatSession, MenuItem, Order, OrderIdempotency
 from app.schemas.order_schema import OrderCreateRequest
 from app.services import order_service
 
 
 def _mock_db(item=None, order_exists=False, session_exists=True, cart=None, existing_idem=None):
     db = MagicMock()
+    session_obj = ChatSession(
+        id=uuid4(),
+        status="completed" if order_exists else "active",
+        last_active=datetime.now(timezone.utc)
+    ) if session_exists else None
+
+    db.execute.return_value.scalar_one_or_none.return_value = session_obj
     def _scalar(stmt):
         s = str(stmt).lower()
         if "order_idempotency" in s: return existing_idem
@@ -17,7 +25,7 @@ def _mock_db(item=None, order_exists=False, session_exists=True, cart=None, exis
         if "sessions" in s: return uuid4() if session_exists else None
         return None
     db.scalar.side_effect = _scalar
-    db.get.side_effect = lambda model, id_: item if model is MenuItem and item and item.id == id_ else (cart if model is Cart else None)
+    db.get.side_effect = lambda model, id_: session_obj if model is ChatSession and session_exists else (item if model is MenuItem and item and item.id == id_ else (cart if model is Cart else None))
     db.scalars.return_value.all.return_value = [item] if item else []
     def _add(obj):
         if hasattr(obj, "id") and not obj.id: obj.id = 101
@@ -26,14 +34,17 @@ def _mock_db(item=None, order_exists=False, session_exists=True, cart=None, exis
 
 
 def test_successful_dine_in_and_takeaway():
-    sid = uuid4()
+    sid_dine = uuid4()
     item = MenuItem(id=1, name="Coffee", price=Decimal("150.00"), is_available=True, deleted_at=None)
-    cart = Cart(session_id=sid, state={"lines": [{"item_id": 1, "quantity": 2}]}, version=1)
-    db = _mock_db(item=item, cart=cart)
-    res_dine = order_service.create_order(db, sid, "dine_in", 1, table_number="4", contact=None, idempotency_key="k1")
-    assert res_dine.order_id == 101 and res_dine.total == Decimal("300.00") and res_dine.table_number == "4" and cart.state["lines"] == []
-    cart.state = {"lines": [{"item_id": 1, "quantity": 1}]}
-    res_take = order_service.create_order(db, sid, "takeaway", 2, table_number=None, contact="99999", idempotency_key="k2")
+    cart_dine = Cart(session_id=sid_dine, state={"lines": [{"item_id": 1, "quantity": 2}]}, version=1)
+    db = _mock_db(item=item, cart=cart_dine)
+    res_dine = order_service.create_order(db, sid_dine, "dine_in", 1, table_number="4", contact=None, idempotency_key="k1")
+    assert res_dine.order_id == 101 and res_dine.total == Decimal("300.00") and res_dine.table_number == "4" and cart_dine.state["lines"] == []
+
+    sid_take = uuid4()
+    cart_take = Cart(session_id=sid_take, state={"lines": [{"item_id": 1, "quantity": 1}]}, version=2)
+    db_take = _mock_db(item=item, cart=cart_take)
+    res_take = order_service.create_order(db_take, sid_take, "takeaway", 2, table_number=None, contact="99999", idempotency_key="k2")
     assert res_take.order_type == "takeaway" and res_take.contact == "99999"
 
 

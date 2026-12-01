@@ -28,13 +28,20 @@ export function useSession() {
     if (storedId) {
       try {
         const status = await getSessionStatus(storedId);
-        setSessionId(storedId);
-        setIsClosed(status.status === "closed");
-        setLoading(false);
-        return;
+        // If status is not active (i.e. completed, closed, or expired), discard old session
+        if (status.status !== "active") {
+          try {
+            window.localStorage.removeItem(STORAGE_KEY);
+          } catch (e) {}
+        } else {
+          setSessionId(storedId);
+          setIsClosed(false);
+          setLoading(false);
+          return;
+        }
       } catch (err) {
-        // If session was purged or missing on backend (404), clear it and generate a new one
-        if (err.status === 404) {
+        // If session was purged, expired (410), completed (409), or missing on backend (404), clear it
+        if (err.status === 404 || err.status === 409 || err.status === 410) {
           try {
             window.localStorage.removeItem(STORAGE_KEY);
           } catch (e) {}

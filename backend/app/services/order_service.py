@@ -1,16 +1,19 @@
 """Order service managing checkout, DB price revalidation, and idempotency."""
-import hashlib, json
+import hashlib, json, secrets
 from decimal import Decimal
 from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.database.models import Cart, ChatSession, MenuItem, Order, OrderIdempotency, OrderItem
 from app.schemas.order_schema import OrderItemResponse, OrderResponse
-from app.services import cart_service
+from app.services import cart_service, session_service
 
 class OrderError(Exception): """Base order error."""
 class OrderSessionNotFoundError(OrderError): """Session not found."""
 class OrderSessionClosedError(OrderError): """Order already placed for session."""
+class OrderSessionExpiredError(OrderError): """Session expired due to inactivity."""
+class OrderForbiddenError(OrderError): """Order access forbidden."""
+class OrderNotFoundError(OrderError): """Order not found."""
 class EmptyCartError(OrderError): """Cart is empty."""
 class ItemUnavailableError(OrderError): """Item unavailable at placement."""
 class IdempotencyConflictError(OrderError): """Key reused with different payload."""
@@ -44,7 +47,8 @@ def _format_order(order: Order) -> OrderResponse:
         table_number=order.table_number, 
         contact=order.contact, 
         total=order.total_amount, 
-        items=items
+        items=items,
+        access_token=order.access_token,
     )
 
 
@@ -52,7 +56,8 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
                  table_number: str | None, contact: str | None, idempotency_key: str) -> OrderResponse:
     
     # 1. Validate session existence
-    if not db.scalar(select(ChatSession.id).where(ChatSession.id == session_id)):
+    chat_session = session_service.get_chat_session(db, session_id)
+    if not chat_session:
         raise OrderSessionNotFoundError(f"Session {session_id} not found.")
 
     req_data = {
@@ -63,7 +68,7 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
             }
     req_hash = _hash_request(req_data)
 
-    # 2. Check idempotency record
+    # 2. Check idempotency record (must allow retries even if session completed)
     existing_rec = db.scalar(select(OrderIdempotency).where(
         OrderIdempotency.session_id == session_id, 
         OrderIdempotency.idempotency_key == idempotency_key
@@ -74,10 +79,13 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
 
         raise IdempotencyConflictError("Idempotency key reused with different request payload.")
 
-    # 3. Reject if session already placed an order
-    if db.scalar(select(Order.id)
-        .where(Order.session_id == session_id).limit(1)):
-            raise OrderSessionClosedError("Order already placed for this session.")
+    # 3. Check session lifecycle status (completed, closed, expired)
+    try:
+        session_service.validate_session_active(db, session_id, slide_activity=False)
+    except session_service.SessionExpiredError as e:
+        raise OrderSessionExpiredError(str(e))
+    except (session_service.SessionCompletedError, session_service.SessionClosedError) as e:
+        raise OrderSessionClosedError(str(e))
 
     # 4. Validate cart lines and concurrency version
     cart = db.get(Cart, session_id)
@@ -115,7 +123,8 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
             line_total=line_tot
         ))
 
-    # 6. Atomically persist order, items, idempotency key and clear cart
+    # 6. Atomically persist order, items, idempotency key, complete session, and clear cart
+    access_token = secrets.token_urlsafe(32)
     order = Order(
         session_id=session_id, 
         order_type=order_type, 
@@ -123,7 +132,8 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
         contact=contact, 
         status="placed", 
         total_amount=total_amount, 
-        items=order_items_to_create
+        items=order_items_to_create,
+        access_token=access_token,
     )
     db.add(order)
     db.flush()
@@ -133,6 +143,23 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
                             order_id=order.id)
                         )
     cart.state, cart.version = {"lines": []}, cart.version + 1
+
+    # Mark session completed and clear active_order_id in the same transaction
+    chat_session.status = "completed"
+    chat_session.active_order_id = None
+
     db.commit()
     db.refresh(order)
+    return _format_order(order)
+
+
+def get_order_for_customer(db: Session, order_id: int, access_token: str) -> OrderResponse:
+    """Retrieve an order for customer verification matching unguessable access_token."""
+    order = db.get(Order, order_id)
+    if not order:
+        raise OrderNotFoundError(f"Order #{order_id} not found.")
+
+    if not access_token or not secrets.compare_digest(order.access_token, access_token):
+        raise OrderForbiddenError("Invalid or missing order access token.")
+
     return _format_order(order)

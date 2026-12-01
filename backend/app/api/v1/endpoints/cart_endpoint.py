@@ -19,6 +19,8 @@ def _handle_cart_error(e: Exception) -> None:
         raise HTTPException(status_code=409, detail=e.current_cart.model_dump(mode="json"))
     if isinstance(e, cart_service.SessionNotFoundError):
         raise HTTPException(status_code=404, detail=str(e))
+    if isinstance(e, cart_service.SessionExpiredError):
+        raise HTTPException(status_code=410, detail=str(e))
     if isinstance(e, cart_service.SessionClosedError):
         raise HTTPException(status_code=409, detail=str(e))
     if isinstance(e, cart_service.MenuItemError):

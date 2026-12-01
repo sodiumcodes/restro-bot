@@ -15,6 +15,14 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.api.v1.router import chat_router as router
+from app.core.constants import (
+    DEFAULT_DIETARY_PREFERENCE,
+    DEFAULT_ALLERGY_STATUS,
+    DEFAULT_ALLERGENS,
+    DEFAULT_ALLERGENS_CONFIRMED,
+    DEFAULT_DIETARY_ASKED,
+    DEFAULT_ALLERGENS_ASKED,
+)
 from app.core.guardrails import validate_input, validate_output
 from app.core.rate_limit import chat_limiter
 from app.database.connection import get_db
@@ -28,7 +36,15 @@ from app.schemas.chat_schema import (
 )
 from app.services import cart_service
 from app.services.chat_service import get_chat_history, save_chat_message, to_langchain_messages
-from app.services.session_service import get_chat_session, update_session_activity
+from app.services.session_service import (
+    get_chat_session,
+    validate_session_active,
+    update_session_activity,
+    SessionNotFoundError,
+    SessionExpiredError,
+    SessionCompletedError,
+    SessionClosedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,32 +75,26 @@ async def chat(
             raise HTTPException(status_code=400, detail=refusal_or_error)
         return ChatResponse(session_id=session_id, response=refusal_or_error)
 
-    # Step 1: Validate the customer session.
-    chat_session = get_chat_session(
-        db=db,
-        session_id=session_id,
-    )
-
-    if chat_session is None:
+    # Step 1: Validate the customer session and check idle expiry / completion status.
+    try:
+        chat_session = validate_session_active(db=db, session_id=session_id, slide_activity=True)
+    except SessionNotFoundError:
         raise HTTPException(
             status_code=404,
             detail="Chat session not found.",
         )
-
-    # Step 2: Prevent further chat after an order is placed.
-    order_exists = db.scalar(
-        select(Order.id)
-        .where(Order.session_id == session_id)
-        .limit(1)
-    )
-
-    if order_exists:
+    except SessionExpiredError as e:
+        raise HTTPException(
+            status_code=410,
+            detail=str(e),
+        )
+    except (SessionCompletedError, SessionClosedError) as e:
         raise HTTPException(
             status_code=409,
-            detail="This ordering session has already been completed.",
+            detail=str(e),
         )
 
-    # Step 3: Persist the customer's message.
+    # Step 2: Persist the customer's message.
     save_chat_message(
         db=db,
         session_id=session_id,
@@ -127,16 +137,27 @@ async def chat(
 
             graph_messages = to_langchain_messages(history)
 
-        # Step 7: Prepare the graph input.
+        # Step 7: Prepare the graph input with initial defaults if new thread
         graph_input = {
             "user_query": payload.message,
             "messages": graph_messages,
         }
+        if not graph_state.values:
+            graph_input.update({
+                "dietary_preference": DEFAULT_DIETARY_PREFERENCE,
+                "allergy_status": DEFAULT_ALLERGY_STATUS,
+                "allergens": list(DEFAULT_ALLERGENS),
+                "allergens_confirmed": DEFAULT_ALLERGENS_CONFIRMED,
+                "dietary_asked": DEFAULT_DIETARY_ASKED,
+                "allergens_asked": DEFAULT_ALLERGENS_ASKED,
+                "preferences_complete": True,
+            })
 
         # If customer submitted structured options from buttons/chips, update state directly
         if payload.selected_options:
             if "dietary" in payload.selected_options:
                 graph_input["dietary_preference"] = payload.selected_options["dietary"]
+                graph_input["dietary_asked"] = True
             if "allergens" in payload.selected_options:
                 chosen_allergens = payload.selected_options["allergens"]
                 if not chosen_allergens or chosen_allergens == ["none"] or chosen_allergens == "none":
@@ -149,6 +170,8 @@ async def chat(
                         if isinstance(chosen_allergens, list)
                         else [chosen_allergens]
                     )
+                graph_input["allergens_confirmed"] = True
+                graph_input["allergens_asked"] = True
 
         # Step 8: Execute the asynchronous LangGraph workflow.
         result = await graph.ainvoke(
@@ -188,36 +211,18 @@ async def chat(
             if "id" in item and "name" in item
         ]
 
-        # Determine if selectable options should accompany this response
+        # Retrieve structured options emitted by graph nodes (e.g. JIT dietary question)
         selectable_options = None
-        lower_resp = response_text.lower()
-        if "dietary" in lower_resp or "preference" in lower_resp or "vegetarian" in lower_resp:
-            if not result.get("dietary_preference"):
-                selectable_options = SelectableOptionGroup(
-                    key="dietary",
-                    type="single_select",
-                    options=[
-                        SelectableOptionItem(label="Vegetarian", value="veg"),
-                        SelectableOptionItem(label="Non-Vegetarian", value="non-veg"),
-                        SelectableOptionItem(label="Egg", value="egg"),
-                        SelectableOptionItem(label="No Preference", value="no-preference"),
-                    ],
-                )
-        elif "allerg" in lower_resp:
-            if result.get("allergy_status") != "none":
-                selectable_options = SelectableOptionGroup(
-                    key="allergens",
-                    type="multi_select",
-                    options=[
-                        SelectableOptionItem(label="Dairy / Milk", value="dairy/milk"),
-                        SelectableOptionItem(label="Gluten", value="gluten"),
-                        SelectableOptionItem(label="Peanuts", value="peanuts"),
-                        SelectableOptionItem(label="Tree Nuts", value="tree nuts"),
-                        SelectableOptionItem(label="Egg", value="egg"),
-                        SelectableOptionItem(label="Soy", value="soy"),
-                        SelectableOptionItem(label="None", value="none"),
-                    ],
-                )
+        options_dict = result.get("options")
+        if options_dict and isinstance(options_dict, dict):
+            selectable_options = SelectableOptionGroup(
+                key=options_dict["key"],
+                type=options_dict["type"],
+                options=[
+                    SelectableOptionItem(label=o["label"], value=o["value"])
+                    for o in options_dict.get("options", [])
+                ],
+            )
 
         # Retrieve current cart snapshot so frontend stays synchronized.
         current_cart = None
@@ -225,6 +230,44 @@ async def chat(
             current_cart = cart_service.get_cart(db, session_id)
         except Exception:
             logger.warning("Could not attach cart snapshot for session %s", session_id)
+
+        # JIT Allergy Question: if first item is in cart, allergens_confirmed is False,
+        # allergens_asked is False, and no question was asked this turn:
+        cart_lines = current_cart.lines if current_cart else []
+        if (
+            cart_lines
+            and not result.get("allergens_confirmed", False)
+            and not result.get("allergens_asked", False)
+            and selectable_options is None
+        ):
+            await graph.aupdate_state(config, {"allergens_asked": True})
+            selectable_options = SelectableOptionGroup(
+                key="allergens",
+                type="multi_select",
+                options=[
+                    SelectableOptionItem(label="Dairy / Milk", value="milk"),
+                    SelectableOptionItem(label="Gluten", value="gluten"),
+                    SelectableOptionItem(label="Peanuts", value="peanuts"),
+                    SelectableOptionItem(label="Tree Nuts", value="tree nuts"),
+                    SelectableOptionItem(label="Egg", value="egg"),
+                    SelectableOptionItem(label="Soy", value="soy"),
+                    SelectableOptionItem(label="None", value="none"),
+                ],
+            )
+
+        # Allergen safety check: warn if any item in cart conflicts with stored allergy preference
+        user_allergens = [a.lower().strip() for a in (result.get("allergens") or [])]
+        if user_allergens and cart_lines:
+            conflicts = []
+            for line in cart_lines:
+                item_allergens = [a.lower().strip() for a in (line.allergens or [])]
+                overlap = set(user_allergens).intersection(item_allergens)
+                if overlap:
+                    conflicts.append(f"{line.name} ({', '.join(sorted(overlap))})")
+            if conflicts:
+                warning_msg = f"\n\n⚠️ Note: Item in your cart contains an ingredient you reported: {'; '.join(conflicts)}."
+                if warning_msg.strip() not in response_text:
+                    response_text += warning_msg
 
         # Step 11: Return enriched chat response.
         return ChatResponse(
