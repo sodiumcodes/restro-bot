@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     PRIMARY_LLM_PROVIDER: str = "groq"
     GROQ_API_KEY: str | None = None
     STAFF_API_KEY: str | None = None
+    JWT_SECRET_KEY: str = "dev-staff-jwt-secret-change-in-prod"
+    JWT_EXPIRE_MINUTES: int = 480
 
     # Pydantic settings configuration
     model_config = SettingsConfigDict(

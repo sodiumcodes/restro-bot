@@ -64,6 +64,11 @@ class Order(Base):
             "session_id",
             "created_at",
         ),
+        Index(
+            "ix_orders_cafe_created",
+            "cafe_id",
+            "created_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -74,6 +79,17 @@ class Order(Base):
 
     session_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Preserve cafe association and name snapshot even if cafe metadata changes later.
+    cafe_id: Mapped[str | None] = mapped_column(
+        ForeignKey("cafes.cafe_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    cafe_name: Mapped[str | None] = mapped_column(
+        Text,
         nullable=True,
     )
 
