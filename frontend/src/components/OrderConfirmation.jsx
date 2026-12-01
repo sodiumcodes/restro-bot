@@ -1,22 +1,46 @@
 "use client";
 
 // Confirmation screen presented upon order placement, locking the session
-export default function OrderConfirmation({ order, onReset }) {
+export default function OrderConfirmation({ order, notice = null, onReset }) {
   const items = order.items || [];
+  const isCancelled = order.status === "cancelled";
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white max-w-md mx-auto text-center">
-      {/* Success badge */}
-      <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center text-xl mb-3">
-        ✓
+    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white max-w-md mx-auto text-center overflow-y-auto">
+      {/* Status badge */}
+      <div
+        className={`w-12 h-12 rounded-full flex items-center justify-center text-xl mb-3 ${
+          isCancelled ? "bg-red-100 text-red-600" : "bg-emerald-100 text-emerald-600"
+        }`}
+      >
+        {isCancelled ? "✕" : "✓"}
       </div>
-      <h2 className="text-xl font-bold text-gray-900">Order Confirmed!</h2>
-      <p className="text-xs text-gray-500 mt-0.5">Order #{order.order_id} • {order.order_type === "dine_in" ? `Table ${order.table_number}` : `Takeaway (${order.contact})`}</p>
+      <h2 className="text-xl font-bold text-gray-900">
+        {isCancelled ? "Order Cancelled" : "Order Confirmed!"}
+      </h2>
+      <p className="text-xs text-gray-500 mt-0.5">
+        Order #{order.order_id} • {order.order_type === "dine_in" ? `Table ${order.table_number}` : `Takeaway (${order.contact})`}
+      </p>
 
-      {/* Bill & payment QR notice */}
-      <div className="my-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800 text-left">
-        <strong>Payment Note:</strong> Our staff will share the final bill and payment QR with you at your table or counter.
-      </div>
+      {/* Chat-voice status notice (e.g. cancellation confirmation or error) */}
+      {notice && (
+        <div
+          className={`my-3 w-full p-3 rounded-lg text-xs text-left border ${
+            isCancelled
+              ? "bg-gray-50 border-gray-200 text-gray-700"
+              : "bg-amber-50 border-amber-200 text-amber-800"
+          }`}
+        >
+          {notice}
+        </div>
+      )}
+
+      {/* Bill & payment QR notice when active */}
+      {!isCancelled && (
+        <div className="my-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800 text-left">
+          <strong>Payment Note:</strong> Our staff will share the final bill and payment QR with you at your table or counter.
+        </div>
+      )}
 
       {/* Receipt itemization */}
       <div className="w-full bg-gray-50 border border-gray-200 rounded-lg p-3 text-left mb-4">

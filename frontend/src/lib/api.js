@@ -86,3 +86,16 @@ export const placeOrder = (payload, idempotencyKey) =>
     headers: { "Idempotency-Key": idempotencyKey },
     body: JSON.stringify(payload),
   });
+
+// Customer order retrieval and cancellation endpoints protected by per-order token
+export const getCustomerOrder = (orderId, orderToken) =>
+  request(`/orders/${orderId}`, {
+    method: "GET",
+    headers: { "X-Order-Token": orderToken },
+  });
+
+export const cancelCustomerOrder = (orderId, orderToken) =>
+  request(`/orders/${orderId}/cancel`, {
+    method: "POST",
+    headers: { "X-Order-Token": orderToken },
+  });

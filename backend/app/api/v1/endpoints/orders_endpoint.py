@@ -4,16 +4,31 @@ from sqlalchemy.orm import Session
 from app.api.v1.router import order_router as router
 from app.database.connection import get_db
 from app.schemas.order_schema import OrderCreateRequest, OrderResponse
-from app.services.order_service import create_order, StaleCartError, EmptyCartError, IdempotencyConflictError, OrderSessionClosedError, OrderSessionNotFoundError, ItemUnavailableError
+from app.services.order_service import (
+    create_order,
+    get_order_for_customer,
+    cancel_order,
+    StaleCartError,
+    EmptyCartError,
+    IdempotencyConflictError,
+    OrderSessionClosedError,
+    OrderSessionNotFoundError,
+    OrderNotFoundError,
+    OrderForbiddenError,
+    OrderCancelError,
+    ItemUnavailableError,
+)
 
 def _handle_order_error(e: Exception) -> None:
     # Map domain exceptions to standard HTTP error responses
     if isinstance(e, StaleCartError):
         raise HTTPException(status_code=409, detail=e.current_cart.model_dump(mode="json"))
-    if isinstance(e, (ItemUnavailableError, IdempotencyConflictError, OrderSessionClosedError)):
+    if isinstance(e, (ItemUnavailableError, IdempotencyConflictError, OrderSessionClosedError, OrderCancelError)):
         raise HTTPException(status_code=409, detail=str(e))
-    if isinstance(e, OrderSessionNotFoundError):
+    if isinstance(e, (OrderSessionNotFoundError, OrderNotFoundError)):
         raise HTTPException(status_code=404, detail=str(e))
+    if isinstance(e, OrderForbiddenError):
+        raise HTTPException(status_code=403, detail=str(e))
     if isinstance(e, EmptyCartError):
         raise HTTPException(status_code=422, detail=str(e))
     raise HTTPException(status_code=500, detail="Internal order processing error.")
@@ -39,5 +54,35 @@ def place_order(
             contact=payload.contact,
             idempotency_key=idempotency_key.strip(),
         )
+    except Exception as e:
+        _handle_order_error(e)
+
+
+@router.get("/{order_id}", response_model=OrderResponse)
+def get_customer_order(
+    order_id: int,
+    order_token: str | None = Header(default=None, alias="X-Order-Token"),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    """Retrieve an order for the customer using per-order cryptographic token."""
+    if not order_token or not order_token.strip():
+        raise HTTPException(status_code=401, detail="X-Order-Token header is required.")
+    try:
+        return get_order_for_customer(db=db, order_id=order_id, access_token=order_token.strip())
+    except Exception as e:
+        _handle_order_error(e)
+
+
+@router.post("/{order_id}/cancel", response_model=OrderResponse)
+def cancel_customer_order(
+    order_id: int,
+    order_token: str | None = Header(default=None, alias="X-Order-Token"),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    """Cancel an order within the allowed window using per-order cryptographic token."""
+    if not order_token or not order_token.strip():
+        raise HTTPException(status_code=401, detail="X-Order-Token header is required.")
+    try:
+        return cancel_order(db=db, order_id=order_id, access_token=order_token.strip())
     except Exception as e:
         _handle_order_error(e)

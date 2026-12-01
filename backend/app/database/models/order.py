@@ -35,7 +35,7 @@ class Order(Base):
             name="ck_orders_order_type",
         ),
         CheckConstraint(
-            "status IN ('placed', 'preparing', 'ready', 'completed')",
+            "status IN ('placed', 'preparing', 'ready', 'completed', 'cancelled')",
             name="ck_orders_status",
         ),
         CheckConstraint(
@@ -77,6 +77,13 @@ class Order(Base):
         nullable=False,
     )
 
+    access_token: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
+
     order_type: Mapped[str] = mapped_column(
         Text,
         nullable=False,
@@ -108,6 +115,11 @@ class Order(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
+    )
+
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     session: Mapped["ChatSession"] = relationship(

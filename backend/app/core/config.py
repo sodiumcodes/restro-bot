@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     CHAT_RATE_LIMIT: str = "10/minute"
     SESSION_RATE_LIMIT: str = "5/minute"
 
+    # Session and order lifecycle configuration
+    SESSION_IDLE_TTL_MINUTES: int = 120
+    ORDER_CANCEL_WINDOW_SECONDS: int = 120
+
     # Data retention
     RETENTION_DAYS: int = 30
 

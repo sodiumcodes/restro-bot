@@ -26,6 +26,7 @@ VALID_TRANSITIONS = {
     "preparing": {"ready", "completed"},
     "ready": {"completed"},
     "completed": set(),  # Completed orders cannot transition further.
+    "cancelled": set(),  # Cancelled orders cannot transition further.
 }
 
 
@@ -94,10 +95,12 @@ def update_order_status(
     order_id: int,
     new_status: str
 ) -> OrderResponse:
-    """Update an order's status after validating the transition."""
+    """Update an order's status after validating the transition under a row lock."""
 
-    # Retrieve the requested order.
-    order = db.get(Order, order_id)
+    # Lock the order row so a staff transition cannot race with a customer cancel.
+    stmt = select(Order).where(Order.id == order_id).with_for_update()
+    scalar_order = db.scalar(stmt)
+    order = scalar_order if isinstance(scalar_order, Order) else db.get(Order, order_id)
 
     # Ensure the order exists before attempting an update.
     if not order:
