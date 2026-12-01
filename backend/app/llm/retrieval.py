@@ -1,100 +1,276 @@
-
-"""
-Dietary and allergy filters for Cafe Chatbot menu retrieval.
-Semantic menu retriever for Cafe Chatbot.
-    ->Responsibilities:
-        - Generate customer query embeddings.
-        - Perform vector similarity search using pgvector.
-        - Apply dietary and allergy constraints.
-        - Return structured menu results.
+"""Cafe-scoped semantic menu retriever.
+Combines:
+1. SQL hard filtering (cafe, availability, deleted items, allergens).
+2. Vector similarity search using pgvector.
+3. Python-based allergen verification.
+4. Dietary preference filtering.
 """
 
-from sqlalchemy import and_
-from app.database.models.menu import MenuItem
-
-
-from sqlalchemy import select, cast
+import re
+from sqlalchemy import cast, or_, select
 from pgvector.sqlalchemy import HALFVEC
 from app.core.config import settings
 from app.database.connection import SessionLocal
-from app.database.models.menu import MenuItem, MenuEmbedding
+from app.database.models.menu import MenuEmbedding, MenuItem
 from app.llm.embeddings import EmbeddingService
 
-def build_menu_filters(
-    dietary_preference: str,
-    allergy_status: str,
-    allergens: list[str],
-):
+# Maps commonly declared allergens to related ingredient keywords.
+# This helps detect variations such as milk/dairy or gluten/wheat.
+ALLERGEN_ALIASES: dict[str, set[str]] = {
+    "nut": {
+        "nut", "nuts", "peanut", "peanuts", "cashew", "cashews",
+        "almond", "almonds", "walnut", "walnuts", "pistachio",
+        "pistachios", "hazelnut", "hazelnuts"
+    },
+    "peanut": {"peanut", "peanuts", "nut", "nuts"},
+    "milk": {
+        "milk", "dairy", "ghee", "curd", "yogurt",
+        "butter", "cream", "paneer", "cheese"
+    },
+    "dairy": {
+        "dairy", "milk", "ghee", "curd", "yogurt",
+        "butter", "cream", "paneer", "cheese"
+    },
+    "gluten": {"gluten", "wheat", "semolina", "rava", "maida"},
+    "egg": {"egg", "eggs"},
+    "soy": {"soy", "soya"},
+}
+
+
+def normalize_allergens(allergens: list[str]) -> list[str]:
     """
-    Build SQLAlchemy conditions for menu eligibility.
+    Normalize user-declared allergens.
 
-    Dietary preference and allergy constraints are applied
-    before returning menu recommendations.
+    Operations:
+    - Split comma-separated values.
+    - Remove unnecessary spaces.
+    - Convert text to lowercase.
+    - Generate basic singular/plural variations.
+    - Expand known allergen aliases.
+
+    Example:
+        ["Milk"] -> ["milk", "dairy", "ghee", ...]
+
+    Returns:
+        Sorted list of unique allergen keywords.
     """
 
-    conditions = [
-        MenuItem.deleted_at.is_(None),
-        MenuItem.is_available.is_(True),
-        MenuItem.needs_review.is_(False),
-    ]
+    tokens: set[str] = set()
 
-    # Dietary preference filtering.
-    if dietary_preference == "veg":
-        conditions.append(
-            MenuItem.veg_type.in_(["veg", "vegan"])
-        )
+    for raw in allergens:
 
-    elif dietary_preference == "egg":
-        conditions.append(
-            MenuItem.veg_type.in_(["veg", "vegan", "egg"])
-        )
+        # Handle multiple allergens provided in one string.
+        for part in str(raw).split(","):
 
-    elif dietary_preference in ("non-veg", "no-preference", None, ""):
-        # Non-vegetarian and default no-preference customers can consider all food types.
-        pass
+            # Normalize the allergen text.
+            clean = part.strip().casefold()
+            if not clean:
+                continue
 
-    else:
+            # Basic singular/plural normalization.
+            singular = (
+                clean[:-1]
+                if clean.endswith("s") and len(clean) > 2
+                else clean
+            )
+
+            # Add original, singular and plural variations.
+            tokens.update({
+                clean,
+                singular,
+                f"{singular}s"
+            })
+
+            # Expand the allergen using known aliases.
+            tokens.update(
+                ALLERGEN_ALIASES.get(singular, set())
+            )
+
+    return sorted(tokens)
+
+
+def has_allergen_conflict(
+    item_allergens: list[str] | None,
+    description: str,
+    user_tokens: list[str]
+) -> bool:
+    """
+    Check whether a menu item potentially conflicts
+    with the customer's declared allergens.
+
+    Checks:
+    1. The item's allergens column.
+    2. The item's description.
+
+    Returns:
+        True  -> Potential allergen conflict found.
+        False -> No keyword conflict detected.
+    """
+
+    # No declared allergens means no keyword check is needed.
+    if not user_tokens:
+        return False
+    token_set = set(user_tokens)
+
+    # Check allergens explicitly stored in the database.
+    for item_alg in item_allergens or []:
+
+        # Handle comma-separated allergen values.
+        for part in str(item_alg).split(","):
+
+            clean = part.strip().casefold()
+
+            # Normalize singular/plural forms.
+            singular = (
+                clean[:-1]
+                if clean.endswith("s") and len(clean) > 2
+                else clean
+            )
+
+            # Check whether the database allergen matches
+            # any of the customer's declared allergens.
+            if clean in token_set or singular in token_set:
+                return True
+
+    # Also inspect the menu description for allergen keywords.
+    desc_lower = (description or "").casefold()
+
+    # Word-boundary matching prevents partial-word matches.
+    return any(
+        re.search(rf"\b{re.escape(tok)}\b", desc_lower)
+        for tok in token_set
+    )
+
+
+def filter_by_diet_label(
+    items: list[dict],
+    dietary_preference: str | None
+) -> list[dict]:
+    """
+    Filter retrieved menu items according to dietary preference.
+
+    Supported preferences:
+        veg       -> Only vegetarian items.
+        egg       -> Vegetarian and egg-containing items.
+        non-veg   -> Vegetarian, egg and non-vegetarian items.
+        no-preference -> No dietary filtering.
+
+    Items with missing or unclear diet labels are excluded
+    whenever a specific dietary preference is selected.
+    """
+
+    # Normalize the dietary preference.
+    pref = (
+        dietary_preference or "no-preference"
+    ).strip().casefold()
+
+    # No preference means all retrieved items are allowed.
+    if pref in ("no-preference", ""):
+        return items
+
+    # Define which stored diet labels are allowed
+    # for each customer dietary preference.
+    allowed_map = {
+        "veg": {"veg"},
+        "egg": {"veg", "egg"},
+        "non-veg": {"veg", "non_veg", "egg"},
+        "non_veg": {"veg", "non_veg", "egg"},
+    }
+
+    # Reject unsupported dietary preferences.
+    if pref not in allowed_map:
         raise ValueError(
             f"Unsupported dietary preference: {dietary_preference}"
         )
 
-    # Allergy filtering.
+    allowed = allowed_map[pref]
+
+    # Retain only items whose diet labels are allowed.
+    return [
+        it for it in items
+        if it.get("diet_label") in allowed
+    ]
+
+
+def build_menu_filters(
+    cafe_id: str,
+    allergy_status: str,
+    allergens: list[str]
+) -> list:
+    """
+    Build SQL hard filters for menu retrieval.
+
+    Hard filters:
+    - Items must belong to the selected cafe.
+    - Soft-deleted items must be excluded.
+    - Unavailable items must be excluded.
+    - Declared allergens must be excluded when applicable.
+
+    Returns:
+        List of SQLAlchemy filter expressions.
+    """
+
+    # Base filters applied to every retrieval query.
+    conditions = [
+        MenuItem.cafe_id == cafe_id,
+        MenuItem.deleted_at.is_(None),
+        MenuItem.is_available.is_(True),
+    ]
+
+    # Apply allergen exclusions if the customer
+    # has explicitly declared allergies.
     if allergy_status == "has_allergies":
 
-        normalized_allergens = list({
-            allergen.strip().casefold()
-            for allergen in allergens
-            if allergen and allergen.strip()
-        })
+        # Expand allergens into normalized keywords.
+        tokens = normalize_allergens(allergens)
 
-        if not normalized_allergens:
+        # Cannot perform specific allergen filtering
+        # without knowing which allergens to exclude.
+        if not tokens:
             raise ValueError(
                 "Specific allergens are required for allergy filtering."
             )
 
-        # Exclude items containing any reported allergen.
+        # Exclude items whose allergen arrays overlap
+        # with the customer's allergen keywords.
+        # NULL allergen arrays pass this SQL condition.
         conditions.append(
-            MenuItem.allergens.is_not(None)
-        )
-        conditions.append(
-            ~MenuItem.allergens.overlap(normalized_allergens)
+            or_(
+                MenuItem.allergens.is_(None),
+                ~MenuItem.allergens.overlap(tokens)
+            )
         )
 
-    elif allergy_status == "none":
-        pass
+        # Exclude descriptions containing allergen keywords.
+        # ilike() performs case-insensitive matching.
+        for tok in tokens:
+            conditions.append(
+                ~MenuItem.description.ilike(f"%{tok}%")
+            )
 
-    else:
+    # Accept the explicitly supported non-allergy states.
+    elif allergy_status not in ("none", "unknown", "", None):
         raise ValueError(
             "Allergy status must be explicitly known before retrieval."
         )
 
     return conditions
 
+
 class MenuRetriever:
-    """Retrieves relevant menu items using semantic search."""
+    """
+    Retrieves relevant menu items for a specific cafe.
+
+    Combines SQL filtering, vector similarity search,
+    allergen verification and dietary filtering.
+    """
 
     def __init__(self, top_k: int = 5):
+
+        # Number of final menu items to return.
         self.top_k = top_k
+
+        # Initialize the embedding service.
         self.embedding_service = EmbeddingService()
 
     def retrieve(
@@ -103,98 +279,140 @@ class MenuRetriever:
         allergy_status: str,
         allergens: list[str],
         query: str,
+        cafe_id: str
     ) -> list[dict]:
         """
-        Retrieve relevant menu items.
-        Args:
-            dietary_preference: Customer's dietary preference.
-            allergy_status: Customer's allergy status.
-            allergens: List of reported allergens.
-            query: Customer's menu-related query.
+        Main retrieval pipeline.
 
-        Returns:
-            Ranked list of eligible menu items.
+        Steps:
+        1. Validate the customer query.
+        2. Generate query embedding.
+        3. Validate embedding dimensions.
+        4. Build SQL hard filters.
+        5. Perform vector similarity search.
+        6. Verify allergen conflicts.
+        7. Apply dietary preference.
+        8. Return top K results.
         """
 
+        # Reject empty customer queries.
         if not query or not query.strip():
             raise ValueError("Customer query cannot be empty.")
 
-        # Step 1: Generate query embedding.
+        # Convert the customer query into an embedding vector.
         query_vector = self.embedding_service.embed_query(
             query.strip()
         )
 
+        # Ensure the generated embedding has the expected dimension.
         if len(query_vector) != settings.EMBEDDING_DIM:
             raise ValueError(
-                "Query embedding dimension does not match "
-                "the configured embedding dimension."
+                "Query embedding dimension does not match configured embedding dimension."
             )
 
-        # Step 2: Build eligibility filters.
+        # Construct cafe, availability, deletion and allergy filters.
         filters = build_menu_filters(
-            dietary_preference=dietary_preference,
+            cafe_id=cafe_id,
             allergy_status=allergy_status,
-            allergens=allergens,
+            allergens=allergens
         )
 
-        # Step 3: Cast stored vectors to halfvec.
-        # This matches the existing HNSW expression index.
+        # Cast stored embeddings to half-precision vectors.
+        # This allows cosine distance calculation using HALFVEC.
         half_embedding = cast(
             MenuEmbedding.embedding,
-            HALFVEC(settings.EMBEDDING_DIM),
+            HALFVEC(settings.EMBEDDING_DIM)
         )
 
-        # Step 4: Calculate cosine distance.
-        distance = half_embedding.cosine_distance(
-            query_vector
-        )
+        # Calculate cosine distance between stored embeddings
+        # and the customer's query embedding.
+        # Lower distance means higher semantic similarity.
+        distance = half_embedding.cosine_distance(query_vector)
 
-        # Step 5: Construct the retrieval query.
-        statement = (
+        # Construct the database query.
+        stmt = (
+            # Retrieve menu item details and calculated distance.
             select(
                 MenuItem,
-                distance.label("distance"),
+                distance.label("distance")
             )
+
+            # Join menu items with their stored embeddings.
             .join(
                 MenuEmbedding,
-                MenuEmbedding.item_id == MenuItem.id,
+                MenuEmbedding.item_id == MenuItem.id
             )
+
+            # Apply all hard filters and restrict the embedding model.
             .where(
                 *filters,
-                MenuEmbedding.model == settings.EMBEDDING_MODEL,
+                MenuEmbedding.model == settings.EMBEDDING_MODEL
             )
+
+            # Retrieve the most semantically similar items first.
             .order_by(distance)
-            .limit(self.top_k)
+
+            # Over-fetch candidates because additional filtering
+            # will happen after vector retrieval.
+            .limit(self.top_k * 3)
         )
 
-        # Step 6: Execute database query.
+        # Execute the SQL query inside a database session.
         with SessionLocal() as db:
-            results = db.execute(statement).all()
+            results = db.execute(stmt).all()
 
-            # Step 7: Format results.
-            retrieved_items = []
+        # Normalize customer allergens for the Python-level
+        # allergen verification step.
+        user_tokens = (
+            normalize_allergens(allergens)
+            if allergy_status == "has_allergies"
+            else []
+        )
 
-            for item, distance_value in results:
+        # Store menu items that pass allergen verification.
+        candidates = []
 
-                retrieved_items.append({
-                    "id": item.id,
-                    "name": item.name,
-                    "description": item.description,
-                    "price": float(item.price),
-                    "category": item.category,
-                    "veg_type": item.veg_type,
-                    "spice_level": item.spice_level,
-                    "prep_time_minutes": item.prep_time_minutes,
-                    "ingredients": item.ingredients,
-                    "allergens": item.allergens,
-                    "similarity_score": round(
-                        1 - float(distance_value), 4
-                    ),
-                })
+        # Process retrieved menu items.
+        for item, dist_val in results:
 
-            return retrieved_items
+            # Skip an item if a potential allergen conflict exists.
+            if user_tokens and has_allergen_conflict(
+                item.allergens,
+                item.description,
+                user_tokens
+            ):
+                continue
+
+            # Convert the SQLAlchemy object into a dictionary.
+            # This makes the result easier to use in other
+            # application layers and LangGraph nodes.
+            candidates.append({
+                "id": item.id,
+                "cafe_id": item.cafe_id,
+                "name": item.name,
+                "description": item.description,
+                "price": float(item.price),
+                "category": item.category,
+                "image_url": item.image_url,
+                "diet_label": item.diet_label,
+                "diet_reason": item.diet_reason,
+                "allergens": item.allergens,
+
+                # Convert cosine distance into a similarity score.
+                # This is a ranking score, not a probability.
+                "similarity_score": round(
+                    1 - float(dist_val), 4
+                ),
+            })
+
+        # Apply dietary filtering and return only the top K items.
+        return filter_by_diet_label(
+            candidates,
+            dietary_preference
+        )[:self.top_k]
 
     def close(self) -> None:
-        """Close the embedding service."""
-
+        """
+        Release resources used by the embedding service.
+        """
         self.embedding_service.close()
