@@ -1,365 +1,112 @@
-
-"""
-Menu ingestion script.
-
-Responsibilities:
-- Read the Menu worksheet from Excel.
-- Validate required fields and allowed values.
-- Convert comma-separated ingredients and allergens into lists.
-- Calculate semantic content hashes.
-- Insert new menu items or update existing ones.
-- Delete stale embeddings when semantic content changes.
-- Commit all valid rows in one database transaction.
-
-Embedding generation is handled separately.
-"""
-
+"""Multi-cafe menu ingestion CLI with per-file transactions, diet inference, and --dry-run."""
+import argparse
 from pathlib import Path
-from decimal import Decimal, InvalidOperation
-
-import pandas as pd
-
 from sqlalchemy import select
-
 from app.database.connection import SessionLocal
-from app.database.models import MenuItem
-from app.services.menu_service import calculate_content_hash
+from app.database.models import Cafe, MenuItem
+from app.llm.llm_router import get_llm
+from app.services.diet_inference import infer_diet_batch
+from app.services.menu_ingestion import parse_cafe_workbook
+
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 
 
-# ------------------------------------------------------------
-# PATHS
-# ------------------------------------------------------------
-
-# This script is located at backend/scripts/ingest_menu.py.
-# Therefore, parents[1] points to the backend directory.
-BASE_DIR = Path(__file__).resolve().parents[2]
-
-MENU_FILE = BASE_DIR / "data" / "menu.xlsx"
+def _upsert_cafe(db, cafe_data: dict) -> None:
+    cafe = db.get(Cafe, cafe_data["cafe_id"])
+    if cafe is None:
+        db.add(Cafe(**cafe_data))
+    else:
+        for k, v in cafe_data.items():
+            setattr(cafe, k, v)
 
 
-# ------------------------------------------------------------
-# VALIDATION CONSTANTS
-# ------------------------------------------------------------
+def ingest_file(path: Path, db, llm=None, dry_run: bool = False) -> dict:
+    """Validate and ingest one cafe workbook in a single transaction."""
+    cafe_data, parsed_items, warnings = parse_cafe_workbook(path)
+    for w in warnings:
+        print(f"WARNING: {w}")
 
-VALID_CATEGORIES = {
-    "Starters",
-    "Drinks",
-    "Soups & Salads",
-    "Burgers & Sandwiches",
-    "Pizza & Pasta",
-    "Main Course",
-    "Desserts",
-    "Breakfast & Brunch",
-    "Indian Breads",
-    "Rice & Bowls",
-    "Wraps & Rolls",
-    "Asian Mains",
-    "Sides & Dips",
-    "Milkshakes",
-    "Fresh Juices",
-}
+    stats = {"cafe_id": cafe_data["cafe_id"], "cafe_name": cafe_data["name"], "total": len(parsed_items),
+             "inserted": 0, "updated": 0, "unchanged": 0, "unavailable": 0, "warnings": len(warnings)}
+    if dry_run:
+        return stats
 
-VALID_VEG_TYPES = {
-    "veg",
-    "non-veg",
-    "vegan",
-    "egg",
-}
-
-VALID_SPICE_LEVELS = {
-    "none",
-    "mild",
-    "medium",
-    "hot",
-}
-
-
-# ------------------------------------------------------------
-# PARSING HELPERS
-# ------------------------------------------------------------
-
-def is_missing(value) -> bool:
-    """Check whether an Excel cell is empty."""
-    return pd.isna(value) or (
-        isinstance(value, str) and not value.strip()
-    )
-
-
-def required_text(value, field: str) -> str:
-    """Validate and normalize required text."""
-    if is_missing(value):
-        raise ValueError(f"{field} is required")
-
-    return str(value).strip()
-
-
-def parse_list(value) -> list[str]:
-    """Convert comma-separated Excel text into a Python list."""
-    if is_missing(value):
-        return []
-
-    return [
-        part.strip()
-        for part in str(value).split(",")
-        if part.strip()
-    ]
-
-
-def parse_price(value) -> Decimal:
-    """Parse and validate a non-negative price."""
-    try:
-        price = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        raise ValueError("Invalid price")
-
-    if not price.is_finite() or price < 0:
-        raise ValueError(
-            "Price must be a finite non-negative number"
-        )
-
-    return price
-
-
-def parse_prep_time(value) -> int | None:
-    """Parse preparation time as a non-negative integer."""
-    if is_missing(value):
-        return None
-
-    try:
-        number = float(value)
-    except (ValueError, TypeError):
-        raise ValueError("Invalid preparation time")
-
-    if not number.is_integer() or number < 0:
-        raise ValueError(
-            "Preparation time must be a non-negative integer"
-        )
-
-    return int(number)
-
-
-def parse_boolean(value) -> bool:
-    """Convert supported Excel values into Python booleans."""
-    if isinstance(value, bool):
-        return value
-
-    normalized = str(value).strip().lower()
-
-    if normalized in {"true", "1", "yes"}:
-        return True
-
-    if normalized in {"false", "0", "no"}:
-        return False
-
-    raise ValueError("is_available must be TRUE or FALSE")
-
-
-# ------------------------------------------------------------
-# ROW NORMALIZATION
-# ------------------------------------------------------------
-
-def normalize_row(row) -> dict:
-    """Validate and normalize one Excel row."""
-
-    item = {
-        "name": required_text(row["name"], "name"),
-        "description": required_text(
-            row["description"], "description"
-        ),
-        "price": parse_price(row["price"]),
-        "category": required_text(
-            row["category"], "category"
-        ),
-        "veg_type": required_text(
-            row["veg_type"], "veg_type"
-        ).lower(),
-        "spice_level": required_text(
-            row["spice_level"], "spice_level"
-        ).lower(),
-        "prep_time_minutes": parse_prep_time(
-            row["prep_time_minutes"]
-        ),
-        "ingredients": parse_list(row["ingredients"]),
-        "allergens": parse_list(row["allergens"]),
-        "is_available": parse_boolean(row["is_available"]),
+    _upsert_cafe(db, cafe_data)
+    existing = {
+        m.name: m
+        for m in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe_data["cafe_id"], MenuItem.deleted_at.is_(None))).all()
     }
+    seen_names = {it["name"] for it in parsed_items}
 
-    if item["category"] not in VALID_CATEGORIES:
-        raise ValueError(
-            f"Invalid category: {item['category']}"
-        )
+    # Re-run diet inference only for new items or items whose semantic text changed.
+    need_diet = [it for it in parsed_items if it["name"] not in existing or existing[it["name"]].content_hash != it["content_hash"]]
+    diet_results = infer_diet_batch(need_diet, llm) if need_diet else []
+    diet_by_name = {it["name"]: res for it, res in zip(need_diet, diet_results)}
 
-    if item["veg_type"] not in VALID_VEG_TYPES:
-        raise ValueError(
-            f"Invalid veg_type: {item['veg_type']}"
-        )
+    for raw in parsed_items:
+        has_alg_warn = bool(raw.pop("allergen_warnings", []))
+        item = existing.get(raw["name"])
+        if item is None:
+            label, reason = diet_by_name.get(raw["name"], ("unclear", "Not specified"))
+            db.add(MenuItem(**raw, diet_label=label, diet_reason=reason, inferred_fields=["diet_label"], needs_review=True))
+            stats["inserted"] += 1
+            continue
 
-    if item["spice_level"] not in VALID_SPICE_LEVELS:
-        raise ValueError(
-            f"Invalid spice_level: {item['spice_level']}"
-        )
+        semantic_changed = item.content_hash != raw["content_hash"]
+        if semantic_changed and item.embedding is not None:
+            db.delete(item.embedding)
 
-    # Hash only the fields used for semantic embedding.
-    item["content_hash"] = calculate_content_hash(item)
+        changed = any(getattr(item, k) != v for k, v in raw.items())
+        if semantic_changed:
+            label, reason = diet_by_name.get(raw["name"], ("unclear", "Not specified"))
+            item.diet_label, item.diet_reason = label, reason
+            item.inferred_fields = sorted(set(item.inferred_fields or []) | {"diet_label"})
+            item.needs_review = True
+            changed = True
+        if has_alg_warn and not item.needs_review:
+            item.needs_review = True
+            changed = True
+        for k, v in raw.items():
+            setattr(item, k, v)
+        stats["updated" if changed else "unchanged"] += 1
 
-    return item
+    # Mark items absent from the latest sheet unavailable instead of deleting them.
+    for name, item in existing.items():
+        if name not in seen_names and item.is_available:
+            item.is_available = False
+            stats["unavailable"] += 1
+
+    db.commit()
+    return stats
 
 
-# ------------------------------------------------------------
-# EXCEL VALIDATION
-# ------------------------------------------------------------
-
-def read_and_validate_menu() -> list[dict]:
-    """Read Excel and validate all rows before database changes."""
-
-    if not MENU_FILE.exists():
-        raise FileNotFoundError(
-            f"Menu file not found: {MENU_FILE}"
-        )
-
-    dataframe = pd.read_excel(
-        MENU_FILE,
-        sheet_name="Menu",
-    )
-
-    required_columns = {
-        "name",
-        "description",
-        "price",
-        "category",
-        "veg_type",
-        "spice_level",
-        "prep_time_minutes",
-        "ingredients",
-        "allergens",
-        "is_available",
-    }
-
-    missing_columns = required_columns - set(dataframe.columns)
-
-    if missing_columns:
-        raise ValueError(
-            f"Missing Excel columns: {missing_columns}"
-        )
-
-    normalized_items = []
-    errors = []
-    seen_names = set()
-
-    for index, row in dataframe.iterrows():
+def ingest_directory(data_dir: Path = DATA_DIR, dry_run: bool = False, use_llm: bool = True) -> list[dict]:
+    """Ingest all .xlsx files in data_dir, isolating failures per file."""
+    files = [p for p in sorted(data_dir.glob("*.xlsx")) if not p.name.startswith("~$")]
+    llm = None
+    if not dry_run and use_llm:
         try:
-            item = normalize_row(row)
+            llm = get_llm(temperature=0.0)
+        except Exception as exc:
+            print(f"WARNING: LLM unavailable ({exc}); diet labels will default to unclear.")
 
-            normalized_name = item["name"].casefold()
-
-            if normalized_name in seen_names:
-                raise ValueError(
-                    "Duplicate item name in Excel file"
-                )
-
-            seen_names.add(normalized_name)
-            normalized_items.append(item)
-
-        except (ValueError, TypeError) as error:
-            errors.append(
-                f"Excel row {index + 2}: {error}"
-            )
-
-    if errors:
-        print("Menu validation failed:")
-
-        for error in errors:
-            print("-", error)
-
-        raise ValueError(
-            f"Found {len(errors)} invalid rows. "
-            "Nothing was imported."
-        )
-
-    return normalized_items
-
-
-# ------------------------------------------------------------
-# DATABASE UPSERT
-# ------------------------------------------------------------
-
-def ingest_menu():
-    """Insert or update menu items in one transaction."""
-
-    normalized_items = read_and_validate_menu()
-
-    inserted = 0
-    updated = 0
-    skipped = 0
-
-    with SessionLocal() as db:
-        try:
-            for data in normalized_items:
-
-                item = db.scalar(
-                    select(MenuItem).where(
-                        MenuItem.name == data["name"],
-                        MenuItem.deleted_at.is_(None),
-                    )
-                )
-
-                # --------------------------------------------
-                # INSERT
-                # --------------------------------------------
-
-                if item is None:
-                    new_item = MenuItem(
-                        **data,
-                        inferred_fields=[],
-                        needs_review=False,
-                    )
-
-                    db.add(new_item)
-                    inserted += 1
-                    continue
-
-                # --------------------------------------------
-                # CHECK SEMANTIC CHANGES
-                # --------------------------------------------
-
-                semantic_changed = (
-                    item.content_hash != data["content_hash"]
-                )
-
-                if semantic_changed and item.embedding is not None:
-                    # The old embedding no longer represents
-                    # the updated menu content.
-                    db.delete(item.embedding)
-
-                # --------------------------------------------
-                # UPDATE
-                # --------------------------------------------
-
-                changed = any(
-                    getattr(item, field) != value
-                    for field, value in data.items()
-                )
-
-                if changed:
-                    for field, value in data.items():
-                        setattr(item, field, value)
-
-                    updated += 1
-                else:
-                    skipped += 1
-
-            db.commit()
-
-            print("\nMenu ingestion completed successfully!")
-            print(f"Inserted: {inserted}")
-            print(f"Updated:  {updated}")
-            print(f"Skipped:  {skipped}")
-            print(f"Total:    {len(normalized_items)}")
-
-        except Exception:
-            db.rollback()
-            raise
+    summaries: list[dict] = []
+    for path in files:
+        with SessionLocal() as db:
+            try:
+                stats = ingest_file(path, db, llm=llm, dry_run=dry_run)
+                summaries.append(stats)
+            except Exception as exc:
+                db.rollback()
+                print(f"ERROR rejecting {path.name}:\n{exc}")
+                summaries.append({"cafe_id": path.stem, "error": str(exc)})
+    for s in summaries:
+        print("Summary:", s)
+    return summaries
 
 
 if __name__ == "__main__":
-    ingest_menu()
+    parser = argparse.ArgumentParser(description="Ingest multi-cafe menu Excel files.")
+    parser.add_argument("--dry-run", action="store_true", help="Validate files without writing to the database.")
+    args = parser.parse_args()
+    ingest_directory(dry_run=args.dry_run)

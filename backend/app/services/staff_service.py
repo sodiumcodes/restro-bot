@@ -1,14 +1,18 @@
 """Staff service handling order tracking, menu availability, and inferred data review."""
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.database.models import MenuItem, Order
+from app.core.security import create_staff_token, verify_password
+from app.database.models import MenuItem, Order, StaffUser
 from app.schemas.order_schema import OrderResponse
-from app.schemas.staff_schema import MenuItemStaffResponse
+from app.schemas.staff_schema import MenuItemStaffResponse, StaffLoginResponse
 from app.services.menu_service import calculate_content_hash
 from app.services.order_service import _format_order
 
 class StaffError(Exception):
     """Base staff error."""
+
+class StaffAuthError(StaffError):
+    """Raised when staff login credentials are invalid."""
 
 class OrderNotFoundError(StaffError):
     """Raised when the requested order does not exist."""
@@ -30,79 +34,70 @@ VALID_TRANSITIONS = {
 }
 
 
-def get_order(db: Session, order_id: int) -> OrderResponse:
-    """Retrieve a specific order using its ID."""
+def authenticate_staff(db: Session, username: str, password: str) -> StaffLoginResponse:
+    """Authenticate a staff user and issue a cafe-scoped JWT."""
+    user = db.scalar(select(StaffUser).where(StaffUser.username == username.strip()))
+    if not user or not verify_password(password, user.password_hash):
+        raise StaffAuthError("Invalid username or password.")
+    token = create_staff_token(username=user.username, cafe_id=user.cafe_id)
+    return StaffLoginResponse(access_token=token, cafe_id=user.cafe_id, username=user.username)
 
-    # Fetch the order by its primary key.
-    order = db.get(Order, order_id)
 
-    # Raise an error if the order does not exist.
+def get_order(db: Session, order_id: int, cafe_id: str) -> OrderResponse:
+    """Retrieve a specific order scoped to the staff member's cafe."""
+    order = db.scalar(select(Order).where(Order.id == order_id, Order.cafe_id == cafe_id))
     if not order:
         raise OrderNotFoundError(f"Order {order_id} not found.")
-
-    # Convert the database order object into the standard API response.
     return _format_order(order)
 
 
 def list_orders(
     db: Session,
+    cafe_id: str,
     status: str | None = None,
     limit: int = 50,
     offset: int = 0
 ) -> list[OrderResponse]:
-    """Retrieve orders with optional status filtering and pagination."""
-
-    # Build a query that returns the newest orders first.
+    """Retrieve cafe-scoped orders with optional status filtering and pagination."""
     stmt = (
         select(Order)
+        .where(Order.cafe_id == cafe_id)
         .order_by(Order.created_at.desc())
         .offset(offset)
         .limit(limit)
     )
-
-    # Apply the status filter only when a status is provided.
     if status:
         stmt = stmt.where(Order.status == status)
-
-    # Execute the query and convert each order into its response schema.
     return [_format_order(o) for o in db.scalars(stmt).all()]
+
 
 def list_menu_items(
     db: Session,
+    cafe_id: str,
     limit: int = 100,
     offset: int = 0
 ) -> list[MenuItemStaffResponse]:
-    """Retrieve active menu items with pagination."""
-
-    # Exclude soft-deleted items and order the results by item ID.
+    """Retrieve active cafe-scoped menu items with pagination."""
     stmt = (
         select(MenuItem)
-        .where(MenuItem.deleted_at.is_(None))
+        .where(MenuItem.cafe_id == cafe_id, MenuItem.deleted_at.is_(None))
         .order_by(MenuItem.id)
         .offset(offset)
         .limit(limit)
     )
-
-    # Convert the retrieved SQLAlchemy objects into staff response schemas.
-    return [
-        MenuItemStaffResponse.model_validate(m)
-        for m in db.scalars(stmt).all()
-    ]
+    return [MenuItemStaffResponse.model_validate(m) for m in db.scalars(stmt).all()]
 
 
 def update_order_status(
     db: Session,
     order_id: int,
-    new_status: str
+    new_status: str,
+    cafe_id: str,
 ) -> OrderResponse:
-    """Update an order's status after validating the transition under a row lock."""
-
-    # Lock the order row so a staff transition cannot race with a customer cancel.
-    stmt = select(Order).where(Order.id == order_id).with_for_update()
+    """Update a cafe-scoped order's status after validating the transition under a row lock."""
+    stmt = select(Order).where(Order.id == order_id, Order.cafe_id == cafe_id).with_for_update()
     scalar_order = db.scalar(stmt)
-    order = scalar_order if isinstance(scalar_order, Order) else db.get(Order, order_id)
-
-    # Ensure the order exists before attempting an update.
+    order = scalar_order if isinstance(scalar_order, Order) else None
     if not order:
         raise OrderNotFoundError(f"Order {order_id} not found.")
 
@@ -132,15 +127,15 @@ def update_order_status(
 def toggle_item_availability(
     db: Session,
     item_id: int,
-    is_available: bool
+    is_available: bool,
+    cafe_id: str,
 ) -> MenuItemStaffResponse:
-    """Enable or disable a menu item without regenerating its embedding."""
-
-    # Fetch the menu item only if it has not been soft-deleted.
+    """Enable or disable a cafe-scoped menu item without regenerating its embedding."""
     item = db.scalar(
         select(MenuItem).where(
             MenuItem.id == item_id,
-            MenuItem.deleted_at.is_(None)
+            MenuItem.cafe_id == cafe_id,
+            MenuItem.deleted_at.is_(None),
         )
     )
 
@@ -161,51 +156,42 @@ def toggle_item_availability(
     return MenuItemStaffResponse.model_validate(item)
 
 
-def list_review_items(db: Session) -> list[MenuItemStaffResponse]:
-    """Retrieve menu items that require staff verification."""
-
-    # Fetch non-deleted menu items marked for review.
+def list_review_items(db: Session, cafe_id: str) -> list[MenuItemStaffResponse]:
+    """Retrieve cafe-scoped menu items that require staff verification."""
     stmt = (
         select(MenuItem)
         .where(
+            MenuItem.cafe_id == cafe_id,
             MenuItem.needs_review.is_(True),
-            MenuItem.deleted_at.is_(None)
+            MenuItem.deleted_at.is_(None),
         )
         .order_by(MenuItem.id)
     )
+    return [MenuItemStaffResponse.model_validate(m) for m in db.scalars(stmt).all()]
 
-    # Convert the matching menu items into staff response schemas.
-    return [
-        MenuItemStaffResponse.model_validate(m)
-        for m in db.scalars(stmt).all()
-    ]
 
 def review_menu_item(
     db: Session,
     item_id: int,
-    updates: dict
+    updates: dict,
+    cafe_id: str,
 ) -> tuple[MenuItemStaffResponse, bool]:
     """Allow staff to verify inferred menu fields and detect embedding changes."""
-
-    # Fetch the requested menu item, excluding soft-deleted records.
     item = db.scalar(
         select(MenuItem).where(
             MenuItem.id == item_id,
-            MenuItem.deleted_at.is_(None)
+            MenuItem.cafe_id == cafe_id,
+            MenuItem.deleted_at.is_(None),
         )
     )
-
-    # Stop the review operation if the item does not exist.
     if not item:
         raise MenuItemNotFoundError(f"Menu item {item_id} not found.")
 
-    # Only these menu fields are allowed to be modified through review.
     allowed = {
         "allergens",
-        "veg_type",
-        "spice_level",
-        "ingredients",
-        "category"
+        "diet_label",
+        "diet_reason",
+        "category",
     }
 
     # Retrieve the fields whose values were originally inferred by the system.
@@ -226,16 +212,12 @@ def review_menu_item(
     # Update the review flag. By default, the item is marked as reviewed.
     item.needs_review = updates.get("needs_review", False)
 
-    # Collect all fields used to generate the semantic embedding text.
-    # Changes to these fields may affect the meaning of the menu item.
+    # Embedding text only includes name, category, description, and allergens.
     item_dict = {
         "name": item.name,
         "description": item.description,
         "category": item.category,
-        "veg_type": item.veg_type,
-        "spice_level": item.spice_level,
-        "ingredients": item.ingredients,
-        "allergens": item.allergens
+        "allergens": item.allergens,
     }
 
     # Generate a hash representing the current semantic content.
