@@ -5,22 +5,30 @@ import { createSession, getSessionStatus } from "../lib/api";
 
 const STORAGE_KEY = "cafe_session_id";
 
-// Custom hook managing anonymous customer session lifecycle and local persistence
-export function useSession() {
+// Custom hook managing anonymous customer session lifecycle scoped per cafe
+export function useSession(cafeId) {
   const [sessionId, setSessionId] = useState(null);
   const [isClosed, setIsClosed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Initialize or restore session on first mount
+  const storageKey = cafeId ? `cafe_session_id_${cafeId}` : null;
+
+  // Initialize or restore session for the active cafe
   const initSession = useCallback(async () => {
+    if (!cafeId || !storageKey) {
+      setSessionId(null);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
     let storedId = null;
 
     // Wrap localStorage access in try/catch to handle private browsing restrictions
     try {
-      storedId = window.localStorage.getItem(STORAGE_KEY);
+      storedId = window.localStorage.getItem(storageKey);
     } catch (e) {
       console.warn("Storage access failed, using memory state", e);
     }
@@ -28,10 +36,10 @@ export function useSession() {
     if (storedId) {
       try {
         const status = await getSessionStatus(storedId);
-        // If status is not active (i.e. completed, closed, or expired), discard old session
-        if (status.status !== "active") {
+        // Discard if inactive or belonging to a different cafe
+        if (status.status !== "active" || (status.cafe_id && status.cafe_id !== cafeId)) {
           try {
-            window.localStorage.removeItem(STORAGE_KEY);
+            window.localStorage.removeItem(storageKey);
           } catch (e) {}
         } else {
           setSessionId(storedId);
@@ -40,10 +48,9 @@ export function useSession() {
           return;
         }
       } catch (err) {
-        // If session was purged, expired (410), completed (409), or missing on backend (404), clear it
         if (err.status === 404 || err.status === 409 || err.status === 410) {
           try {
-            window.localStorage.removeItem(STORAGE_KEY);
+            window.localStorage.removeItem(storageKey);
           } catch (e) {}
         } else {
           setError(err.message || "Failed to verify session");
@@ -53,13 +60,13 @@ export function useSession() {
       }
     }
 
-    // Create a new session when none is stored or previous session returned 404
+    // Create a new session bound to the selected cafe
     try {
-      const res = await createSession();
+      const res = await createSession(cafeId);
       setSessionId(res.session_id);
       setIsClosed(false);
       try {
-        window.localStorage.setItem(STORAGE_KEY, res.session_id);
+        window.localStorage.setItem(storageKey, res.session_id);
       } catch (e) {
         console.warn("Failed to persist session_id", e);
       }
@@ -68,7 +75,7 @@ export function useSession() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [cafeId, storageKey]);
 
   useEffect(() => {
     initSession();
