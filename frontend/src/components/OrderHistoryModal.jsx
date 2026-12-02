@@ -22,7 +22,11 @@ export default function OrderHistoryModal({
     setFetchError(null);
     try {
       const fullOrder = await getCustomerOrder(orderSummary.order_id, orderSummary.access_token);
-      setSelectedOrder({ ...fullOrder, access_token: orderSummary.access_token });
+      setSelectedOrder({
+        ...fullOrder,
+        cafe_name: fullOrder.cafe_name || orderSummary.cafe_name,
+        access_token: orderSummary.access_token,
+      });
     } catch (err) {
       setFetchError("Unable to load order details right now. Please try again.");
     } finally {
@@ -80,6 +84,9 @@ export default function OrderHistoryModal({
             <div className="space-y-3">
               <div className="flex justify-between items-center bg-gray-50 p-2.5 rounded-lg border border-gray-200">
                 <div>
+                  {selectedOrder.cafe_name && (
+                    <p className="text-[11px] font-bold text-indigo-700 mb-0.5">{selectedOrder.cafe_name}</p>
+                  )}
                   <span className="font-semibold text-gray-800">
                     {selectedOrder.order_type === "dine_in"
                       ? `Dine-In (Table ${selectedOrder.table_number || "N/A"})`
@@ -142,6 +149,9 @@ export default function OrderHistoryModal({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-gray-800">Order #{ord.order_id}</span>
+                      {ord.cafe_name && (
+                        <span className="text-[11px] font-medium text-indigo-700">{ord.cafe_name}</span>
+                      )}
                       {ord.status === "cancelled" && (
                         <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-semibold">
                           Cancelled

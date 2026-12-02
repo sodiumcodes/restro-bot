@@ -1,6 +1,6 @@
 # Cafe Ordering Chatbot
 
-A chat-only ordering assistant for a single cafe/restaurant. Customers chat to browse the menu, add dishes, review an order summary, and place the order. The bot's job ends the moment the order is placed. Staff share the final bill and payment QR in person.
+A chat-only ordering assistant supporting multiple cafes. Customers pick a cafe (or scan a table QR like `?cafe=CAFE002`), chat to browse the menu, add dishes, review an order summary, and place the order. The bot's job ends the moment the order is placed. Staff share the final bill and payment QR in person.
 
 ## How it works
 
@@ -94,16 +94,17 @@ npm run dev                          # http://localhost:3000
 
 ## Loading or updating the menu
 
-Only three columns are required: **name**, **price**, **description**. Everything else is optional (category, veg/non-veg, spice level, prep time, ingredients, allergens, available).
+Each cafe workbook in `data/*.xlsx` has `Cafe`, `Menu`, and `Column Guide` (ignored) sheets. Diet classification (`veg`, `non_veg`, `egg`, `unclear`) is inferred from descriptions during ingestion.
 
 ```bash
 cd backend
-python -m scripts.ingest_menu ../data/menu.xlsx
+python -m scripts.ingest_menu --dry-run   # validate all data/*.xlsx files first
+python -m scripts.ingest_menu             # ingest all cafes & infer diet labels
+python -m scripts.generate_embeddings     # generate embeddings for new/changed items
+python -m scripts.seed_staff              # seed staff_<cafe_id> logins for /staff
 ```
 
-The script is re-runnable: it validates the sheet, upserts items, uses the LLM to extract missing fields from free-text descriptions (stored as **inferred**), regenerates embeddings only for items whose text changed, and prints a report of items needing review.
-
-Cafe staff should review items flagged `needs_review`, especially inferred **allergen** data, before going live. Toggling availability does not require re-embedding.
+The ingestion script is idempotent per `(cafe_id, name)` and wraps each file in its own transaction. Items missing from a re-ingested sheet are marked unavailable rather than deleted, and items flagged `needs_review` (inferred diet labels or allergen-keyword warnings) appear in the `/staff` review queue. Toggling availability does not require re-embedding.
 
 ## Key design rules
 

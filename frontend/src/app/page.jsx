@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import { useSession } from "../hooks/useSession";
 import { useCart } from "../hooks/useCart";
 import { getCafes, getSessionMessages, sendChatMessage, closeSession, getCustomerOrder, cancelCustomerOrder } from "../lib/api";
@@ -26,8 +27,17 @@ function getFriendlyCancelError(err) {
   return "We're having trouble reaching the cafe server right now. Please try again in a moment.";
 }
 
+function toCafeSlug(name) {
+  return (name || "")
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
 // Primary ordering page managing cafe selection, chat history, cart synchronization, and checkout flow
-export default function OrderingPage() {
+export default function OrderingPage({ initialSlug = null }) {
+  const router = useRouter();
   const [cafes, setCafes] = useState([]);
   const [cafesLoading, setCafesLoading] = useState(true);
   const [activeCafe, setActiveCafe] = useState(null);
@@ -35,21 +45,33 @@ export default function OrderingPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const requestedId = (params.get("cafe") || "").trim().toUpperCase();
+    const slug = (initialSlug || "").trim().toLowerCase();
     getCafes()
       .then((list) => {
-        setCafes(list || []);
-        const match = (list || []).find((c) => c.id.toUpperCase() === requestedId);
+        const items = list || [];
+        setCafes(items);
+        const match = slug
+          ? items.find((c) => toCafeSlug(c.name) === slug)
+          : items.find((c) => c.id.toUpperCase() === requestedId);
+        if (match && !slug && requestedId) {
+          router.replace(`/${toCafeSlug(match.name)}`);
+        }
         setActiveCafe(match || null);
       })
       .catch((err) => console.error("Failed to load cafes", err))
       .finally(() => setCafesLoading(false));
-  }, []);
+  }, [initialSlug, router]);
 
   const handleSelectCafe = (cafe) => {
-    const url = new URL(window.location.href);
-    url.searchParams.set("cafe", cafe.id);
-    window.history.replaceState({}, "", url.toString());
+    if (!cafe || cafe.id === activeCafe?.id) return;
+    setMessages([]);
+    setAppliedPreferences({ dietary: null, allergens: [] });
+    setCompletedOrder(null);
+    setOrderNotice(null);
+    setIsClosed(false);
+    resetCart();
     setActiveCafe(cafe);
+    router.push(`/${toCafeSlug(cafe.name)}`);
   };
 
   const { sessionId, isClosed, setIsClosed, loading: sessionLoading, error: sessionError, refreshSession } = useSession(activeCafe?.id);
@@ -377,8 +399,22 @@ export default function OrderingPage() {
       {/* Header with title, My Orders, and mobile cart toggle */}
       <header className="flex items-center justify-between px-4 py-3 border-b border-gray-200 bg-white">
         <div>
-          <h1 className="text-base font-bold text-gray-900 leading-tight">{activeCafe.name}</h1>
-          <p className="text-[11px] text-gray-500">{isClosed || completedOrder ? "Ordering completed" : activeCafe.tagline || "Ask for recommendations or dishes"}</p>
+          <select
+            aria-label="Switch cafe"
+            value={activeCafe.id}
+            onChange={(e) => {
+              const next = cafes.find((c) => c.id === e.target.value);
+              if (next) handleSelectCafe(next);
+            }}
+            className="text-base font-bold text-gray-900 bg-transparent border border-gray-200 rounded-md px-2 py-0.5 pr-6 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+          >
+            {cafes.map((cafe) => (
+              <option key={cafe.id} value={cafe.id}>
+                {cafe.name}
+              </option>
+            ))}
+          </select>
+          <p className="text-[11px] text-gray-500 mt-0.5">{isClosed || completedOrder ? "Ordering completed" : activeCafe.tagline || "Ask for recommendations or dishes"}</p>
         </div>
         <div className="flex items-center gap-2">
           {recentOrders.length > 0 && (
@@ -513,6 +549,7 @@ export default function OrderingPage() {
             }
             const summary = {
               order_id: order.order_id,
+              cafe_name: order.cafe_name || activeCafe?.name || "",
               access_token: order.access_token,
               order_type: order.order_type,
               table_number: order.table_number,
