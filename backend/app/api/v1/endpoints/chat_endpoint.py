@@ -211,6 +211,7 @@ async def chat(
                 name=item["name"],
                 price=item["price"],
                 diet_label=item.get("diet_label"),
+                allergens=item.get("allergens"),
                 image_url=item.get("image_url"),
                 description=item.get("description"),
             )

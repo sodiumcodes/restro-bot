@@ -48,7 +48,7 @@ def _parse_allergens(val) -> list[str] | None:
     # Blank allergens means "not specified" (NULL), never "allergen free".
     if _is_missing(val):
         return None
-    items = [p.strip() for p in str(val).split(",") if p.strip()]
+    items = [p.strip().lower() for p in str(val).split(",") if p.strip()]
     return items or None
 
 

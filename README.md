@@ -1,6 +1,6 @@
-# Cafe Ordering Chatbot
+# Cafe Chatbot
 
-A chat-only ordering assistant supporting multiple cafes. Customers pick a cafe (or scan a table QR like `?cafe=CAFE002`), chat to browse the menu, add dishes, review an order summary, and place the order. The bot's job ends the moment the order is placed. Staff share the final bill and payment QR in person.
+A chat-only assistant supporting multiple cafes. Customers pick a cafe, chat to browse the menu, review an order summary, and place the order. The bot's job ends the moment the order is placed. Staff share the final bill and payment QR in person.
 
 ## How it works
 
@@ -51,8 +51,6 @@ cafe-chatbot/
 - A Groq API key; an OpenRouter API key (if using OpenRouter embeddings)
 
 ## Environment variables
-
-Copy `.env.example` to `.env` and fill in values. **Never commit `.env`.**
 
 ```
 # Database

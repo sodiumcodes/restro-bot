@@ -7,7 +7,7 @@ Combines:
 """
 
 import re
-from sqlalchemy import cast, or_, select
+from sqlalchemy import cast, func, or_, select
 from pgvector.sqlalchemy import HALFVEC
 from app.core.config import settings
 from app.database.connection import SessionLocal
@@ -231,19 +231,15 @@ def build_menu_filters(
                 "Specific allergens are required for allergy filtering."
             )
 
-        # Exclude items whose allergen arrays overlap
-        # with the customer's allergen keywords.
-        # NULL allergen arrays pass this SQL condition.
-        conditions.append(
-            or_(
-                MenuItem.allergens.is_(None),
-                ~MenuItem.allergens.overlap(tokens)
-            )
-        )
-
-        # Exclude descriptions containing allergen keywords.
-        # ilike() performs case-insensitive matching.
+        # Exclude items whose stored allergens or descriptions contain any allergen keyword (case-insensitive).
+        # NULL allergen arrays pass the array condition and are checked via description.
         for tok in tokens:
+            conditions.append(
+                or_(
+                    MenuItem.allergens.is_(None),
+                    ~func.array_to_string(MenuItem.allergens, ",").ilike(f"%{tok}%"),
+                )
+            )
             conditions.append(
                 ~MenuItem.description.ilike(f"%{tok}%")
             )

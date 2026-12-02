@@ -106,8 +106,8 @@ def test_ingest_idempotent_missing_unavailable_and_same_name_two_cafes(tmp_path:
     )
     existing_coffee = MenuItem(
         cafe_id="CAFE001", name="Filter Coffee", description="Hot coffee", price=Decimal("90"), category="Drinks",
-        allergens=["Milk"], is_available=True, image_url=None,
-        content_hash=calculate_content_hash({"name": "Filter Coffee", "category": "Drinks", "description": "Hot coffee", "allergens": ["Milk"]}),
+        allergens=["milk"], is_available=True, image_url=None,
+        content_hash=calculate_content_hash({"name": "Filter Coffee", "category": "Drinks", "description": "Hot coffee", "allergens": ["milk"]}),
     )
     missing_tea = MenuItem(cafe_id="CAFE001", name="Old Tea", description="Tea", price=Decimal("50"), category="Drinks", is_available=True, content_hash="h")
     db = MagicMock()
