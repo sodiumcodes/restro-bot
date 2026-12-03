@@ -27,6 +27,35 @@ def test_allergen_normalization_and_keyword_conflict():
     assert retrieval.has_allergen_conflict(None, "Steamed idli with sambar", retrieval.normalize_allergens(["nuts"])) is False
 
 
+@pytest.mark.parametrize(
+    "selected_option, item_allergens, description",
+    [
+        ("milk", ["dairy"], "Steamed rice cake"),
+        ("milk", None, "Tossed in ghee and butter"),
+        ("gluten", ["gluten"], "Crispy toast"),
+        ("gluten", None, "Made with whole wheat flour"),
+        ("peanuts", ["peanuts"], "Thai salad"),
+        ("peanuts", None, "Topped with roasted peanut"),
+        ("tree nuts", ["nuts"], "Chocolate brownie"),
+        ("tree nuts", None, "Rich cashew and almond korma"),
+        ("tree nuts", None, "Caramelized pecan tart"),
+        ("egg", ["egg"], "Fluffy breakfast"),
+        ("egg", None, "Poached eggs on toast"),
+        ("soy", ["soy"], "Stir fry"),
+        ("soy", None, "Glazed in soya sauce"),
+        ("shellfish", ["shellfish"], "Coastal curry"),
+        ("shellfish", None, "Garlic butter prawn fry"),
+        ("sesame", ["sesame"], "Hummus bowl"),
+        ("sesame", None, "Drizzled with tahini dressing"),
+        ("lactose", ["milk"], "Iced coffee"),
+        ("lactose", None, "Whipped cream topping"),
+    ],
+)
+def test_selectable_allergens_match_column_and_description(selected_option, item_allergens, description):
+    tokens = retrieval.normalize_allergens([selected_option])
+    assert retrieval.has_allergen_conflict(item_allergens, description, tokens) is True
+
+
 def test_filter_by_diet_label():
     items = [
         {"name": "Idli", "diet_label": "veg"},

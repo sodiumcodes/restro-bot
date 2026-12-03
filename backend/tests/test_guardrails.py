@@ -63,7 +63,9 @@ async def test_chat_endpoint_replaces_unavailable_dish(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from uuid import uuid4
+    from decimal import Decimal
     from app.api.v1.endpoints import chat_endpoint
+    from app.schemas.cart_schema import CartLineResponse, CartResponse
     from app.schemas.chat_schema import ChatRequest
 
     session_id = uuid4()
@@ -96,6 +98,77 @@ async def test_chat_endpoint_replaces_unavailable_dish(monkeypatch):
     )
     assert "currently unavailable" in resp.response
     assert "Cold Coffee" in resp.response
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_persists_cart_allergen_warnings(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+    from decimal import Decimal
+    from app.api.v1.endpoints import chat_endpoint
+    from app.schemas.cart_schema import CartLineResponse, CartResponse
+    from app.schemas.chat_schema import ChatRequest
+
+    session_id = uuid4()
+    fake_session = SimpleNamespace(session_id=session_id, cafe_id="CAFE001")
+    fake_graph = MagicMock()
+    fake_graph.aget_state = AsyncMock(return_value=SimpleNamespace(values={"messages": []}))
+    fake_graph.aupdate_state = AsyncMock()
+    fake_graph.ainvoke = AsyncMock(
+        return_value={"response": "Here is your cart update.", "allergens": ["milk", "tree nuts"]}
+    )
+
+    saved_messages = []
+    fake_request = MagicMock()
+    fake_request.app.state.graph = fake_graph
+
+    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda req: None)
+    monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
+    monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: saved_messages.append(kw))
+    monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
+    monkeypatch.setattr(chat_endpoint, "get_cafe_menu_summary", lambda db, cafe_id: [])
+
+    fake_cart = CartResponse(
+        session_id=session_id,
+        version=1,
+        lines=[
+            CartLineResponse(
+                item_id=1,
+                name="Paneer Tikka",
+                quantity=1,
+                unit_price=Decimal("220.00"),
+                line_total=Decimal("220.00"),
+                allergens=["dairy"],
+            ),
+            CartLineResponse(
+                item_id=2,
+                name="Mystery Tart",
+                quantity=1,
+                unit_price=Decimal("150.00"),
+                line_total=Decimal("150.00"),
+                allergens=[],
+            ),
+        ],
+        total_amount=Decimal("370.00"),
+    )
+    monkeypatch.setattr(chat_endpoint.cart_service, "get_cart", lambda db, sid: fake_cart)
+
+    fake_db = MagicMock()
+    fake_db.get.return_value = SimpleNamespace(name="Test Cafe", tagline="Cafe", cuisine="Global")
+
+    resp = await chat_endpoint.chat(
+        payload=ChatRequest(session_id=session_id, message="check my cart"),
+        request=fake_request,
+        db=fake_db,
+    )
+    assert "Paneer Tikka (dairy)" in resp.response
+    assert "Allergens are not specified for Mystery Tart" in resp.response
+    assert "confirm with our staff" in resp.response
+
+    # Assistant message saved to history must include both warnings.
+    assistant_saved = [m["content"] for m in saved_messages if m["role"] == "assistant"][-1]
+    assert assistant_saved == resp.response
 
 
 def test_rate_limiter_blocks_and_retry_after():
