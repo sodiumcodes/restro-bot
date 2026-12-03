@@ -44,6 +44,60 @@ def test_output_guardrails_validation():
     assert guardrails.SAFE_FALLBACK_REPLY == res
 
 
+def test_output_guardrails_longest_name_and_word_boundaries():
+    menu = [
+        {"name": "Cold Coffee", "is_available": True, "price": 120},
+        {"name": "Coffee", "is_available": False, "price": 80},
+    ]
+    # Available "Cold Coffee" must not be flagged by unavailable "Coffee" substring.
+    res = guardrails.validate_output("Try our Cold Coffee!", available_menu_items=menu)
+    assert res == "Try our Cold Coffee!"
+
+    # Standalone unavailable "Coffee" is still caught.
+    res = guardrails.validate_output("Try our Coffee!", available_menu_items=menu)
+    assert "currently unavailable" in res
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_replaces_unavailable_dish(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+    from app.api.v1.endpoints import chat_endpoint
+    from app.schemas.chat_schema import ChatRequest
+
+    session_id = uuid4()
+    fake_session = SimpleNamespace(session_id=session_id, cafe_id="CAFE001")
+    fake_graph = MagicMock()
+    fake_graph.aget_state = AsyncMock(return_value=SimpleNamespace(values={"messages": []}))
+    fake_graph.ainvoke = AsyncMock(return_value={"response": "You can try our Cold Coffee!"})
+
+    fake_request = MagicMock()
+    fake_request.app.state.graph = fake_graph
+
+    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda req: None)
+    monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
+    monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: None)
+    monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
+    monkeypatch.setattr(chat_endpoint.cart_service, "get_cart", lambda db, sid: None)
+    monkeypatch.setattr(
+        chat_endpoint,
+        "get_cafe_menu_summary",
+        lambda db, cafe_id: [{"name": "Cold Coffee", "price": 120, "is_available": False}],
+    )
+
+    fake_db = MagicMock()
+    fake_db.get.return_value = SimpleNamespace(name="Test Cafe", tagline="Cafe", cuisine="Global")
+
+    resp = await chat_endpoint.chat(
+        payload=ChatRequest(session_id=session_id, message="recommend a drink"),
+        request=fake_request,
+        db=fake_db,
+    )
+    assert "currently unavailable" in resp.response
+    assert "Cold Coffee" in resp.response
+
+
 def test_rate_limiter_blocks_and_retry_after():
     limiter = rate_limit.RateLimiter("2/minute")
     mock_request = MagicMock()

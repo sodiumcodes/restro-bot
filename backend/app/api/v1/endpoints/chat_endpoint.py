@@ -37,6 +37,7 @@ from app.schemas.chat_schema import (
 )
 from app.services import cart_service
 from app.services.chat_service import get_chat_history, save_chat_message, to_langchain_messages
+from app.services.menu_service import get_cafe_menu_summary
 from app.services.session_service import (
     get_chat_session,
     validate_session_active,
@@ -192,8 +193,13 @@ async def chat(
                 "LangGraph did not return a valid response."
             )
 
-        # Apply output guardrails before persistence and return
-        response_text = validate_output(response_text)
+        # Apply output guardrails with the session cafe's menu before persistence and return
+        cafe_menu = (
+            get_cafe_menu_summary(db=db, cafe_id=chat_session.cafe_id)
+            if getattr(chat_session, "cafe_id", None)
+            else []
+        )
+        response_text = validate_output(response_text, available_menu_items=cafe_menu)
 
         # Step 9: Persist the assistant's response.
         save_chat_message(
