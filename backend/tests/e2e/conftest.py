@@ -1,23 +1,32 @@
 """Fixtures for end-to-end integration and conversation testing."""
 from decimal import Decimal
+import os
+from urllib.parse import urlparse
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 from app.main import app
 from app.database.connection import get_db, engine
 from app.database.models import Cafe, MenuItem
-from app.core.config import settings
 from app.core.rate_limit import chat_limiter, session_limiter
 
-TEST_DB_URL = settings.DATABASE_URL
 TestSession = sessionmaker(bind=engine)
 
-def pytest_configure(config):
-    config.addinivalue_line("markers", "e2e: end-to-end integration and conversation tests")
+
+def _require_test_db() -> None:
+    """Skip e2e tests unless TEST_DATABASE_URL is set and targets a *_test database."""
+    test_db_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not test_db_url:
+        pytest.skip("TEST_DATABASE_URL is not set; skipping e2e tests to protect the real database.")
+    db_name = urlparse(test_db_url).path.lstrip("/")
+    if not db_name.endswith("_test"):
+        pytest.skip(f"TEST_DATABASE_URL database '{db_name}' must end with '_test'; skipping e2e tests.")
+
 
 @pytest.fixture(scope="session")
 def setup_test_db():
+    _require_test_db()
     # Verify vector extension exists on test database
     with engine.connect() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
@@ -25,6 +34,7 @@ def setup_test_db():
 
 @pytest.fixture
 def db_session(setup_test_db):
+    _require_test_db()
     # Reset all tables between tests to ensure test isolation
     with engine.connect() as conn:
         conn.execute(text("TRUNCATE TABLE chat_messages, order_idempotency, order_items, orders, carts, menu_embeddings, menu_items, sessions, staff_users, cafes, llm_fallback_log CASCADE;"))

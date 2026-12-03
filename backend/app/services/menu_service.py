@@ -67,6 +67,23 @@ def get_all_menu_items(db: Session) -> list[MenuItem]:
     return list(db.scalars(statement).all())
 
 
+def get_cafe_menu_summary(db: Session, cafe_id: str) -> list[dict]:
+    """Return name, price, and availability for all non-deleted items of a cafe."""
+    statement = (
+        select(MenuItem.name, MenuItem.price, MenuItem.is_available)
+        .where(
+            MenuItem.cafe_id == cafe_id,
+            MenuItem.deleted_at.is_(None),
+        )
+        .order_by(MenuItem.name)
+    )
+    rows = db.execute(statement).all()
+    return [
+        {"name": row.name, "price": row.price, "is_available": row.is_available}
+        for row in rows
+    ]
+
+
 def update_menu_item(
     db: Session,
     item_id: int,

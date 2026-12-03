@@ -64,11 +64,19 @@ def validate_output(response: str, available_menu_items: list[dict] | None = Non
                 pattern, "check with our staff regarding allergen safety", response, flags=re.IGNORECASE
             )
 
-    # Verify dishes mentioned match database menu items
+    # Verify dishes mentioned match database menu items (longest first so shorter names don't match inside longer ones).
     if available_menu_items:
-        for item in available_menu_items:
-            name_lower = item["name"].lower()
-            if name_lower in lower_res and not item.get("is_available", True):
-                return f"Sorry, {item['name']} is currently unavailable. Would you like to see other options?"
+        sorted_items = sorted(available_menu_items, key=lambda i: len(i["name"]), reverse=True)
+        remaining = response
+        for item in sorted_items:
+            name = item["name"].strip()
+            if not name:
+                continue
+            pattern = r"(?<!\w)" + re.escape(name) + r"(?!\w)"
+            if re.search(pattern, remaining, flags=re.IGNORECASE):
+                if not item.get("is_available", True):
+                    return f"Sorry, {item['name']} is currently unavailable. Would you like to see other options?"
+                # Mask matched available dish so a shorter unavailable substring name cannot match inside it.
+                remaining = re.sub(pattern, " ", remaining, flags=re.IGNORECASE)
 
     return response
