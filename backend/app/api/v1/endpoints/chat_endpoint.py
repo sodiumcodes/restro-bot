@@ -38,6 +38,7 @@ from app.schemas.chat_schema import (
 from app.services import cart_service
 from app.services.chat_service import get_chat_history, save_chat_message, to_langchain_messages
 from app.services.menu_service import get_cafe_menu_summary
+from app.llm.retrieval import has_allergen_conflict, normalize_allergens
 from app.services.session_service import (
     get_chat_session,
     validate_session_active,
@@ -201,7 +202,39 @@ async def chat(
         )
         response_text = validate_output(response_text, available_menu_items=cafe_menu)
 
-        # Step 9: Persist the assistant's response.
+        # Retrieve current cart snapshot before saving so allergen warnings are persisted in history.
+        current_cart = None
+        try:
+            current_cart = cart_service.get_cart(db, session_id)
+        except Exception:
+            logger.warning("Could not attach cart snapshot for session %s", session_id)
+
+        cart_lines = current_cart.lines if current_cart else []
+        user_allergens = [a for a in (result.get("allergens") or []) if str(a).strip()]
+        if user_allergens and cart_lines:
+            user_tokens = normalize_allergens(user_allergens)
+            conflicts = []
+            unspecified = []
+            for line in cart_lines:
+                if has_allergen_conflict(line.allergens, "", user_tokens):
+                    listed = ", ".join(line.allergens) if line.allergens else "listed allergen"
+                    conflicts.append(f"{line.name} ({listed})")
+                elif not line.allergens:
+                    # Blank allergens means not specified, never allergen-free.
+                    unspecified.append(line.name)
+            if conflicts:
+                warning_msg = f"\n\n⚠️ Note: Item in your cart contains an ingredient you reported: {'; '.join(conflicts)}."
+                if warning_msg.strip() not in response_text:
+                    response_text += warning_msg
+            if unspecified:
+                unspec_msg = (
+                    f"\n\n⚠️ Note: Allergens are not specified for {', '.join(unspecified)} — "
+                    "please confirm with our staff."
+                )
+                if unspec_msg.strip() not in response_text:
+                    response_text += unspec_msg
+
+        # Step 9: Persist the assistant's response (including any allergen warnings).
         save_chat_message(
             db=db,
             session_id=session_id,
@@ -238,16 +271,8 @@ async def chat(
                 ],
             )
 
-        # Retrieve current cart snapshot so frontend stays synchronized.
-        current_cart = None
-        try:
-            current_cart = cart_service.get_cart(db, session_id)
-        except Exception:
-            logger.warning("Could not attach cart snapshot for session %s", session_id)
-
         # JIT Allergy Question: if first item is in cart, allergens_confirmed is False,
         # allergens_asked is False, and no question was asked this turn:
-        cart_lines = current_cart.lines if current_cart else []
         if (
             cart_lines
             and not result.get("allergens_confirmed", False)
@@ -268,20 +293,6 @@ async def chat(
                     SelectableOptionItem(label="None", value="none"),
                 ],
             )
-
-        # Allergen safety check: warn if any item in cart conflicts with stored allergy preference
-        user_allergens = [a.lower().strip() for a in (result.get("allergens") or [])]
-        if user_allergens and cart_lines:
-            conflicts = []
-            for line in cart_lines:
-                item_allergens = [a.lower().strip() for a in (line.allergens or [])]
-                overlap = set(user_allergens).intersection(item_allergens)
-                if overlap:
-                    conflicts.append(f"{line.name} ({', '.join(sorted(overlap))})")
-            if conflicts:
-                warning_msg = f"\n\n⚠️ Note: Item in your cart contains an ingredient you reported: {'; '.join(conflicts)}."
-                if warning_msg.strip() not in response_text:
-                    response_text += warning_msg
 
         # Step 11: Return enriched chat response.
         return ChatResponse(

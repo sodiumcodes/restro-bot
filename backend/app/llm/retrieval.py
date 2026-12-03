@@ -16,24 +16,30 @@ from app.llm.embeddings import EmbeddingService
 
 # Maps commonly declared allergens to related ingredient keywords.
 # This helps detect variations such as milk/dairy or gluten/wheat.
+_NUT_ALIASES: set[str] = {
+    "nut", "nuts", "tree nut", "tree nuts",
+    "cashew", "cashews", "almond", "almonds",
+    "walnut", "walnuts", "pistachio", "pistachios",
+    "hazelnut", "hazelnuts", "pecan", "pecans",
+    "macadamia", "macadamias",
+}
+_MILK_ALIASES: set[str] = {
+    "milk", "dairy", "lactose", "ghee", "curd", "yogurt",
+    "butter", "cream", "paneer", "cheese",
+}
+
 ALLERGEN_ALIASES: dict[str, set[str]] = {
-    "nut": {
-        "nut", "nuts", "peanut", "peanuts", "cashew", "cashews",
-        "almond", "almonds", "walnut", "walnuts", "pistachio",
-        "pistachios", "hazelnut", "hazelnuts"
-    },
+    "nut": _NUT_ALIASES | {"peanut", "peanuts"},
+    "tree nut": _NUT_ALIASES,
     "peanut": {"peanut", "peanuts", "nut", "nuts"},
-    "milk": {
-        "milk", "dairy", "ghee", "curd", "yogurt",
-        "butter", "cream", "paneer", "cheese"
-    },
-    "dairy": {
-        "dairy", "milk", "ghee", "curd", "yogurt",
-        "butter", "cream", "paneer", "cheese"
-    },
+    "milk": _MILK_ALIASES,
+    "dairy": _MILK_ALIASES,
+    "lactose": _MILK_ALIASES,
     "gluten": {"gluten", "wheat", "semolina", "rava", "maida"},
     "egg": {"egg", "eggs"},
-    "soy": {"soy", "soya"},
+    "soy": {"soy", "soya", "soybean", "soybeans"},
+    "shellfish": {"shellfish", "prawn", "prawns", "shrimp", "shrimps", "crab", "crabs", "lobster", "lobsters"},
+    "sesame": {"sesame", "tahini"},
 }
 
 
