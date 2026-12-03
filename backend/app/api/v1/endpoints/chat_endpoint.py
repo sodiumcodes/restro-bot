@@ -149,6 +149,9 @@ async def chat(
             "cafe_name": cafe.name if cafe else "our cafe",
             "cafe_tagline": cafe.tagline if cafe else None,
             "cafe_cuisine": cafe.cuisine if cafe else None,
+            # Clear per-turn suggestions and option chips so old ones don't repeat on later turns.
+            "retrieved_items": [],
+            "options": None,
         }
         if not graph_state.values:
             graph_input.update({

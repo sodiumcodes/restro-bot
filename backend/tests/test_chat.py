@@ -278,3 +278,83 @@ async def test_removing_allergy_chip_does_not_readd_via_llm(monkeypatch):
     state = await graph.aget_state({"configurable": {"thread_id": str(session_id)}})
     assert state.values["allergy_status"] == "none"
     assert state.values["allergens"] == []
+
+
+@pytest.mark.asyncio
+async def test_two_turn_recommendation_then_greeting_clears_suggestions_and_options(monkeypatch):
+    """Verify turn 2 (greeting) does not repeat turn 1's suggestions or option chips."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from app.api.v1.endpoints import chat_endpoint
+    from app.llm.graph import build_graph
+    from app.llm.models import UserInputAnalysis
+    from app.schemas.chat_schema import ChatRequest
+
+    class FakeStructuredLLM:
+        def invoke(self, messages):
+            text = messages[-1].content.lower()
+            if "thanks" in text:
+                return UserInputAnalysis(intent="greeting")
+            return UserInputAnalysis(intent="recommendation")
+
+    class FakeLLM:
+        def with_structured_output(self, schema):
+            return FakeStructuredLLM()
+
+        def invoke(self, messages):
+            return AIMessage(content="Sure, here you go!")
+
+    def fake_retrieval(*args, **kwargs):
+        return [
+            {
+                "id": 1,
+                "name": "Margherita Pizza",
+                "price": Decimal("250.00"),
+                "diet_label": "veg",
+                "allergens": ["milk"],
+                "description": "Classic cheese pizza",
+            },
+            {
+                "id": 2,
+                "name": "Chicken Biryani",
+                "price": Decimal("300.00"),
+                "diet_label": "non_veg",
+                "allergens": [],
+                "description": "Spiced rice",
+            },
+        ]
+
+    graph = build_graph(FakeLLM(), fake_retrieval)
+    session_id = uuid4()
+    fake_session = SimpleNamespace(session_id=session_id, cafe_id="CAFE001")
+
+    fake_request = MagicMock()
+    fake_request.app.state.graph = graph
+
+    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda req: None)
+    monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
+    monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: None)
+    monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
+    monkeypatch.setattr(chat_endpoint, "get_cafe_menu_summary", lambda db, cafe_id: [])
+    monkeypatch.setattr(chat_endpoint.cart_service, "get_cart", lambda db, sid: None)
+
+    fake_db = MagicMock()
+    fake_db.get.return_value = SimpleNamespace(name="Test Cafe", tagline="Cafe", cuisine="Global")
+
+    # Turn 1: recommendation returns suggestions and dietary JIT options.
+    res1 = await chat_endpoint.chat(
+        payload=ChatRequest(session_id=session_id, message="show me food"),
+        request=fake_request,
+        db=fake_db,
+    )
+    assert len(res1.suggestions) == 2
+    assert res1.options is not None
+
+    # Turn 2: greeting must return empty suggestions and no options.
+    res2 = await chat_endpoint.chat(
+        payload=ChatRequest(session_id=session_id, message="thanks!"),
+        request=fake_request,
+        db=fake_db,
+    )
+    assert res2.suggestions == []
+    assert res2.options is None
