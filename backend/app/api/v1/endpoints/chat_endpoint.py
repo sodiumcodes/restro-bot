@@ -161,25 +161,25 @@ async def chat(
                 "preferences_complete": True,
             })
 
+        # Reset per-turn override flag unless selected_options.allergens is explicitly sent.
+        graph_input["allergens_overridden"] = False
+
         # If customer submitted structured options from buttons/chips, update state directly
         if payload.selected_options:
-            if "dietary" in payload.selected_options:
-                graph_input["dietary_preference"] = payload.selected_options["dietary"]
+            if payload.selected_options.dietary is not None:
+                graph_input["dietary_preference"] = payload.selected_options.dietary
                 graph_input["dietary_asked"] = True
-            if "allergens" in payload.selected_options:
-                chosen_allergens = payload.selected_options["allergens"]
-                if not chosen_allergens or chosen_allergens == ["none"] or chosen_allergens == "none":
+            if payload.selected_options.allergens is not None:
+                chosen_allergens = payload.selected_options.allergens
+                if not chosen_allergens or [a.lower() for a in chosen_allergens] == ["none"]:
                     graph_input["allergy_status"] = "none"
                     graph_input["allergens"] = []
                 else:
                     graph_input["allergy_status"] = "has_allergies"
-                    graph_input["allergens"] = (
-                        chosen_allergens
-                        if isinstance(chosen_allergens, list)
-                        else [chosen_allergens]
-                    )
+                    graph_input["allergens"] = chosen_allergens
                 graph_input["allergens_confirmed"] = True
                 graph_input["allergens_asked"] = True
+                graph_input["allergens_overridden"] = True
 
         # Step 8: Execute the asynchronous LangGraph workflow.
         result = await graph.ainvoke(

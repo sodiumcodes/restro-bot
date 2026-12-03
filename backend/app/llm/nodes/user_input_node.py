@@ -45,21 +45,25 @@ def build_user_input_node(llm):
         allergens_confirmed = state.get("allergens_confirmed", DEFAULT_ALLERGENS_CONFIRMED)
         allergens_asked = state.get("allergens_asked", DEFAULT_ALLERGENS_ASKED)
 
-        if result.allergy_status == "none":
-            allergy_status = "none"
-            allergens = []
-            allergens_confirmed = True
-            allergens_asked = True
+        if not state.get("allergens_overridden"):
+            if result.allergy_status == "none":
+                allergy_status = "none"
+                allergens = []
+                allergens_confirmed = True
+                allergens_asked = True
 
-        elif result.allergy_status == "has_allergies":
-            allergy_status = "has_allergies"
-            allergens_confirmed = True
-            allergens_asked = True
-
-            if result.allergens is not None:
-                allergens = list(
-                    dict.fromkeys(allergens + result.allergens)
-                )
+            elif result.allergy_status == "has_allergies":
+                allergy_status = "has_allergies"
+                if result.allergens is not None:
+                    allergens = list(
+                        dict.fromkeys(allergens + result.allergens)
+                    )
+                if allergens:
+                    allergens_confirmed = True
+                    allergens_asked = True
+                else:
+                    # Defer confirmation until the customer names specific allergens.
+                    allergens_confirmed = False
 
         # Sensible defaults mean recommendations are never blocked
         return {
@@ -84,6 +88,18 @@ def ask_clarification(state: AgentState) -> dict[str, Any]:
     # General clarification node that never forces dietary or allergy questions
     response = "I'm here to help! What can I get for you today, or would you like to hear about our favorites?"
 
+    return {
+        "response": response,
+        "messages": [AIMessage(content=response)],
+    }
+
+
+def ask_allergens(state: AgentState) -> dict[str, Any]:
+    """Ask which specific allergens the customer has when none were named."""
+    response = (
+        "Of course — I want to keep your order safe. "
+        "Which specific allergens should I avoid for you (for example: milk/dairy, gluten, peanuts, tree nuts, egg, soy)?"
+    )
     return {
         "response": response,
         "messages": [AIMessage(content=response)],

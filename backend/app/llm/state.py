@@ -43,6 +43,8 @@ class AgentState(TypedDict, total=False):
     allergy_status: AllergyStatus
     allergens: list[str]
     allergens_confirmed: bool
+    # True on turns where selected_options.allergens explicitly overrides LLM extraction
+    allergens_overridden: bool
 
     # Just-in-time question flags
     dietary_asked: bool

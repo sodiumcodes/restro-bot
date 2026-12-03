@@ -23,6 +23,7 @@ from app.llm.nodes.user_input_node import (
     build_retrieval_node,
     build_response_generation_node,
     ask_clarification,
+    ask_allergens,
 )
 from app.llm.routes import route_after_user_input
 
@@ -63,6 +64,7 @@ def build_graph(
     # Register nodes.
     graph.add_node("user_input", user_input_node)
     graph.add_node("clarification", ask_clarification)
+    graph.add_node("ask_allergens", ask_allergens)
     graph.add_node("retrieval", retrieval_node)
     graph.add_node("response", response_node)
 
@@ -75,6 +77,7 @@ def build_graph(
         route_after_user_input,
         {
             "clarify": "clarification",
+            "ask_allergens": "ask_allergens",
             "retrieve": "retrieval",
             "respond": "response",
         },
@@ -82,6 +85,7 @@ def build_graph(
 
     # Define the remaining workflow transitions.
     graph.add_edge("clarification", END)
+    graph.add_edge("ask_allergens", END)
     graph.add_edge("retrieval", "response")
     graph.add_edge("response", END)
 

@@ -2,6 +2,10 @@ from app.llm.state import AgentState
 
 def route_after_user_input(state: AgentState) -> str:
     """Route conversation after customer input analysis."""
+    # Never run retrieval when has_allergies has no specific allergens yet.
+    if state.get("allergy_status") == "has_allergies" and not (state.get("allergens") or []):
+        return "ask_allergens"
+
     intent = state.get("intent", "unclear")
 
     # Greetings and general questions respond directly without menu retrieval.
