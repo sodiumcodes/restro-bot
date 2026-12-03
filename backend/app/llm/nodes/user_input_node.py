@@ -11,7 +11,7 @@ from app.core.constants import (
 )
 from app.llm.models import UserInputAnalysis
 from app.llm.state import AgentState
-from app.llm.prompts import USER_INPUT_PROMPT, RESPONSE_GENERATION_PROMPT
+from app.llm.prompts import USER_INPUT_PROMPT, build_response_system_prompt
 
 # --------------------------------------------------
 # User input understanding node
@@ -95,7 +95,7 @@ def ask_clarification(state: AgentState) -> dict[str, Any]:
 
 def build_retrieval_node(
     retrieval_fn: Callable[
-        [str, str, list[str], str],
+        ...,
         list[dict],
     ],
 ):
@@ -105,6 +105,7 @@ def build_retrieval_node(
         dietary = state.get("dietary_preference", DEFAULT_DIETARY_PREFERENCE)
         allergy_status = state.get("allergy_status", DEFAULT_ALLERGY_STATUS)
         allergens = state.get("allergens", DEFAULT_ALLERGENS)
+        cafe_id = state.get("cafe_id", "")
 
         # Map "unknown" allergy status to "none" for retrieval filtering so no exclusion filter is applied
         effective_allergy_status = "none" if allergy_status == "unknown" else allergy_status
@@ -114,6 +115,7 @@ def build_retrieval_node(
             effective_allergy_status,
             allergens,
             state.get("user_query", ""),
+            cafe_id=cafe_id,
         )
 
         return {
@@ -151,17 +153,17 @@ def build_response_generation_node(llm):
 
             user_query = state.get("user_query", "")
 
-            # Dietary JIT: only ask if candidate items span multiple dietary variants and no preference is set yet
-            candidate_veg = {
-                ("veg" if item.get("veg_type") in ("veg", "vegan") else item.get("veg_type"))
+            # Dietary JIT: only ask if cafe-scoped candidates have >1 confirmed diet_label.
+            candidate_diets = {
+                item.get("diet_label")
                 for item in retrieved
-                if item.get("veg_type")
+                if item.get("diet_label") in ("veg", "non_veg", "egg")
             }
 
             ask_dietary = (
                 state.get("dietary_preference", "no-preference") == "no-preference"
                 and not dietary_asked
-                and len(candidate_veg) > 1
+                and len(candidate_diets) > 1
             )
 
             jit_instruction = ""
@@ -182,8 +184,14 @@ def build_response_generation_node(llm):
                     ],
                 }
 
+            system_prompt = build_response_system_prompt(
+                cafe_name=state.get("cafe_name") or "our cafe",
+                cafe_tagline=state.get("cafe_tagline"),
+                cafe_cuisine=state.get("cafe_cuisine"),
+            )
+
             response = llm.invoke([
-                SystemMessage(content=RESPONSE_GENERATION_PROMPT),
+                SystemMessage(content=system_prompt),
                 HumanMessage(
                     content=(
                         f"Customer query:\n{user_query}\n\n"

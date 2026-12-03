@@ -40,15 +40,26 @@ async function request(path, options = {}, timeoutMs = 8000) {
   }
 }
 
+// Cafe discovery endpoint
+export const getCafes = () => request("/cafes");
+
 // Session endpoints
-export const createSession = () => request("/sessions", { method: "POST" });
+export const createSession = (cafeId) =>
+  request("/sessions", { method: "POST", body: JSON.stringify({ cafe_id: cafeId }) });
 export const getSessionStatus = (sessionId) => request(`/sessions/${sessionId}`);
 export const closeSession = (sessionId) => request(`/sessions/${sessionId}/close`, { method: "POST" });
 export const getSessionMessages = (sessionId) => request(`/sessions/${sessionId}/messages`);
 
 // Chat endpoint returning assistant message, suggestions, and cart snapshot
-export const sendChatMessage = (sessionId, message) =>
-  request("/chat", { method: "POST", body: JSON.stringify({ session_id: sessionId, message }) });
+export const sendChatMessage = (sessionId, message, selectedOptions = null) =>
+  request("/chat", {
+    method: "POST",
+    body: JSON.stringify({
+      session_id: sessionId,
+      message,
+      ...(selectedOptions ? { selected_options: selectedOptions } : {}),
+    }),
+  });
 
 // Cart endpoints for optimistic concurrency
 export const getCart = (sessionId) => request(`/cart/${sessionId}`);
@@ -99,4 +110,40 @@ export const cancelCustomerOrder = (orderId, orderToken) =>
   request(`/orders/${orderId}/cancel`, {
     method: "POST",
     headers: { "X-Order-Token": orderToken },
+  });
+
+// Staff JWT authentication and cafe-scoped management endpoints
+export const staffLogin = (username, password) =>
+  request("/staff/login", { method: "POST", body: JSON.stringify({ username, password }) });
+
+export const staffGetOrders = (token, status = "") =>
+  request(`/staff/orders${status ? `?status=${encodeURIComponent(status)}` : ""}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const staffUpdateOrderStatus = (token, orderId, status) =>
+  request(`/staff/orders/${orderId}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ status }),
+  });
+
+export const staffGetMenu = (token) =>
+  request("/staff/menu", { headers: { Authorization: `Bearer ${token}` } });
+
+export const staffToggleAvailability = (token, itemId, isAvailable) =>
+  request(`/staff/menu/${itemId}/availability`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ is_available: isAvailable }),
+  });
+
+export const staffGetReviewItems = (token) =>
+  request("/staff/menu/review", { headers: { Authorization: `Bearer ${token}` } });
+
+export const staffReviewItem = (token, itemId, payload) =>
+  request(`/staff/menu/${itemId}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
   });

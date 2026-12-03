@@ -92,4 +92,4 @@ def test_staff_cannot_transition_cancelled_order():
     db.scalar.return_value = order
 
     with pytest.raises(staff_service.InvalidStatusTransitionError):
-        staff_service.update_order_status(db, order_id=77, new_status="preparing")
+        staff_service.update_order_status(db, order_id=77, new_status="preparing", cafe_id="CAFE001")

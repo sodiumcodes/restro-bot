@@ -2,48 +2,72 @@
 
 ## 1. Excel menu specification
 
+Each `.xlsx` in `data/` contains `Cafe`, `Menu`, and `Column Guide` (ignored):
+
+**`Cafe` sheet:** `cafe_id`, `cafe_name`, `tagline`, `cuisine`, `location` (1 row per file).
+
+**`Menu` sheet:**
+
 | Column | Required | Notes |
 |---|---|---|
-| `name` | **Yes** | Unique per item (used for upsert) |
-| `price` | **Yes** | Positive number |
-| `description` | **Yes** | Free text; may contain spice, ingredients, etc. |
-| `category` | No | e.g., Beverages, Mains |
-| `veg_nonveg` | No | `veg` / `non-veg` / `vegan` / `egg` |
-| `spice_level` | No | `none` / `mild` / `medium` / `hot` |
-| `prep_time_minutes` | No | Integer |
-| `ingredients` | No | Comma-separated |
-| `allergens` | No | Comma-separated (e.g., nuts, dairy, gluten) |
-| `available` | No | yes/no, default yes |
+| `cafe_id` | **Yes** | Must match `Cafe` sheet |
+| `cafe_name` | **Yes** | Display name |
+| `name` | **Yes** | Unique per `(cafe_id, name)` |
+| `description` | **Yes** | Free text; carries diet, spice, and ingredient details |
+| `price` | **Yes** | Number > 0 |
+| `category` | No | e.g., Beverages, Tiffin & Breakfast |
+| `allergens` | No | Comma-separated; blank stored as `NULL` (not specified) |
+| `is_available` | **Yes** | Boolean (`TRUE` / `FALSE`) |
+| `url` | No | Illustrative dish image URL |
 
-Validation: reject rows missing required columns or with invalid price; report all errors at once; never silently skip rows.
+Validation: reject a bad file as a whole with file and row errors; other valid files still load.
 
 ## 2. Provided versus inferred data
 
-Optional fields not supplied by the cafe may be extracted from the description by the LLM during ingestion. They are stored nullable, recorded in `inferred_fields`, and `needs_review` is set if any allergen or dietary field was inferred. The bot treats empty fields as unknown.
+Diet classification (`diet_label`: `veg` / `non_veg` / `egg` / `unclear`, plus `diet_reason`) is inferred from the description by the LLM during ingestion, recorded in `inferred_fields`, and flagged with `needs_review = true`. Items whose description mentions a known allergen missing from `allergens` are also flagged for review.
 
 ## 3. Postgres schema
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
 
+CREATE TABLE cafes (
+  cafe_id     TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  tagline     TEXT,
+  cuisine     TEXT,
+  location    TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE staff_users (
+  id             SERIAL PRIMARY KEY,
+  cafe_id        TEXT NOT NULL REFERENCES cafes(cafe_id) ON DELETE CASCADE,
+  username       TEXT NOT NULL UNIQUE,
+  password_hash  TEXT NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE menu_items (
   id               SERIAL PRIMARY KEY,
-  name             TEXT NOT NULL UNIQUE,
+  cafe_id          TEXT NOT NULL REFERENCES cafes(cafe_id) ON DELETE CASCADE,
+  name             TEXT NOT NULL,
   description      TEXT NOT NULL,
   price            NUMERIC(10,2) NOT NULL CHECK (price >= 0),
   category         TEXT,
-  veg_type         TEXT CHECK (veg_type IN ('veg','non-veg','vegan','egg')),
-  spice_level      TEXT CHECK (spice_level IN ('none','mild','medium','hot')),
-  prep_time_minutes INT,
-  ingredients      TEXT[],
+  image_url        TEXT,
+  diet_label       TEXT NOT NULL DEFAULT 'unclear' CHECK (diet_label IN ('veg','non_veg','egg','unclear')),
+  diet_reason      TEXT,
   allergens        TEXT[],
   is_available     BOOLEAN NOT NULL DEFAULT TRUE,
-  inferred_fields  TEXT[] NOT NULL DEFAULT '{}',   -- e.g. {'veg_type','allergens'}
+  inferred_fields  TEXT[] NOT NULL DEFAULT '{}',   -- e.g. {'diet_label'}
   needs_review     BOOLEAN NOT NULL DEFAULT FALSE,
   content_hash     TEXT NOT NULL,                  -- detects text changes for re-embedding
+  deleted_at       TIMESTAMPTZ,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX uq_menu_items_cafe_active_name ON menu_items (cafe_id, name) WHERE deleted_at IS NULL;
 
 CREATE TABLE menu_embeddings (
   item_id        INT PRIMARY KEY REFERENCES menu_items(id) ON DELETE CASCADE,
@@ -121,7 +145,7 @@ CREATE TABLE llm_fallback_log (
 
 ## 4. Notes
 
-- **Re-embedding:** compare `content_hash` of (name, description, category, ingredients). Changing `is_available` or `price` never triggers re-embedding.
+- **Re-embedding:** compare `content_hash` of (name, category, description, allergens). Changing `is_available`, `price`, `image_url`, or `diet_label` never triggers re-embedding.
 - **Snapshots:** `order_items` stores name and price at order time, so later menu edits don't alter past orders.
 - **Totals:** `line_total = unit_price * quantity` and `total_amount = sum(line_total)`, computed in Python from DB prices.
 - **Cart concurrency:** every successful cart mutation increments `carts.version`. The API requires `expected_version` and performs a conditional update (`WHERE session_id = ... AND version = expected_version`) in a transaction. A zero-row update means the client is stale and receives `409` with the latest cart. This is optimistic concurrency control; no distributed lock is required for v1.

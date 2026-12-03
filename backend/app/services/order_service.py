@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.core.config import settings
-from app.database.models import Cart, ChatSession, MenuItem, Order, OrderIdempotency, OrderItem
+from app.database.models import Cafe, Cart, ChatSession, MenuItem, Order, OrderIdempotency, OrderItem
 from app.schemas.order_schema import OrderItemResponse, OrderResponse
 from app.services import cart_service, session_service
 
@@ -137,7 +137,7 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
 
     for l in lines_data:
         m = menu_items.get(l["item_id"])
-        if not m or m.deleted_at or not m.is_available:
+        if not m or m.deleted_at or not m.is_available or m.cafe_id != chat_session.cafe_id:
             name = m.name if m else f"Item {l['item_id']}"
             raise ItemUnavailableError(f"Menu item '{name}' is no longer available.")
         unit_price = Decimal(str(m.price))
@@ -153,9 +153,12 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
         ))
 
     # 6. Atomically persist order, items, idempotency key, complete session, and clear cart
+    cafe = db.get(Cafe, chat_session.cafe_id) if getattr(chat_session, "cafe_id", None) else None
     access_token = secrets.token_urlsafe(32)
     order = Order(
-        session_id=session_id, 
+        session_id=session_id,
+        cafe_id=getattr(chat_session, "cafe_id", None),
+        cafe_name=cafe.name if cafe else None,
         order_type=order_type, 
         table_number=table_number,
         contact=contact, 

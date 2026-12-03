@@ -133,6 +133,11 @@ def add_item(
     if not item or item.deleted_at:
         raise MenuItemError(f"Menu item {item_id} not found.")
 
+    # Reject items that belong to a different cafe than the session.
+    chat_session = session_service.get_chat_session(db, session_id)
+    if chat_session and item.cafe_id != chat_session.cafe_id:
+        raise MenuItemError(f"Menu item '{item.name}' does not belong to this cafe.")
+
     # Prevent unavailable menu items from being added to the cart.
     if not item.is_available:
         raise MenuItemError(f"Menu item '{item.name}' is currently unavailable.")

@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import { useSession } from "../hooks/useSession";
 import { useCart } from "../hooks/useCart";
-import { getSessionMessages, sendChatMessage, closeSession, getCustomerOrder, cancelCustomerOrder } from "../lib/api";
+import { getCafes, getSessionMessages, sendChatMessage, closeSession, getCustomerOrder, cancelCustomerOrder } from "../lib/api";
 import ChatMessage, { TypingIndicator } from "../components/ChatMessage";
 import CartPanel from "../components/CartPanel";
 import OrderModal from "../components/OrderModal";
@@ -26,9 +27,54 @@ function getFriendlyCancelError(err) {
   return "We're having trouble reaching the cafe server right now. Please try again in a moment.";
 }
 
-// Primary ordering page managing chat history, cart synchronization, and checkout flow
-export default function OrderingPage() {
-  const { sessionId, isClosed, setIsClosed, loading: sessionLoading, error: sessionError, refreshSession } = useSession();
+function toCafeSlug(name) {
+  return (name || "")
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+// Primary ordering page managing cafe selection, chat history, cart synchronization, and checkout flow
+export default function OrderingPage({ initialSlug = null }) {
+  const router = useRouter();
+  const [cafes, setCafes] = useState([]);
+  const [cafesLoading, setCafesLoading] = useState(true);
+  const [activeCafe, setActiveCafe] = useState(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedId = (params.get("cafe") || "").trim().toUpperCase();
+    const slug = (initialSlug || "").trim().toLowerCase();
+    getCafes()
+      .then((list) => {
+        const items = list || [];
+        setCafes(items);
+        const match = slug
+          ? items.find((c) => toCafeSlug(c.name) === slug)
+          : items.find((c) => c.id.toUpperCase() === requestedId);
+        if (match && !slug && requestedId) {
+          router.replace(`/${toCafeSlug(match.name)}`);
+        }
+        setActiveCafe(match || null);
+      })
+      .catch((err) => console.error("Failed to load cafes", err))
+      .finally(() => setCafesLoading(false));
+  }, [initialSlug, router]);
+
+  const handleSelectCafe = (cafe) => {
+    if (!cafe || cafe.id === activeCafe?.id) return;
+    setMessages([]);
+    setAppliedPreferences({ dietary: null, allergens: [] });
+    setCompletedOrder(null);
+    setOrderNotice(null);
+    setIsClosed(false);
+    resetCart();
+    setActiveCafe(cafe);
+    router.push(`/${toCafeSlug(cafe.name)}`);
+  };
+
+  const { sessionId, isClosed, setIsClosed, loading: sessionLoading, error: sessionError, refreshSession } = useSession(activeCafe?.id);
   const { cart, staleNotice, refreshCart, syncCart, addItem, updateItem, removeItem, resetCart } = useCart(sessionId);
 
   const [messages, setMessages] = useState([]);
@@ -280,6 +326,43 @@ export default function OrderingPage() {
 
   const cartCount = cart.lines?.reduce((sum, item) => sum + item.quantity, 0) || 0;
 
+  if (cafesLoading) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen p-6 bg-gray-50 text-center">
+        <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mb-3" />
+        <p className="text-xs text-gray-700 font-medium">Loading cafes...</p>
+      </div>
+    );
+  }
+
+  // Show a simple cafe picker when ?cafe= is missing or invalid
+  if (!activeCafe) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen p-6 bg-gray-50">
+        <div className="w-full max-w-md bg-white border border-gray-200 rounded-xl p-6 shadow-sm">
+          <h1 className="text-lg font-bold text-gray-900">Choose a Cafe</h1>
+          <p className="text-xs text-gray-500 mt-1 mb-4">Select a cafe to start ordering.</p>
+          <div className="space-y-2.5">
+            {cafes.map((cafe) => (
+              <button
+                key={cafe.id}
+                type="button"
+                onClick={() => handleSelectCafe(cafe)}
+                className="w-full text-left p-3 border border-gray-200 hover:border-indigo-400 hover:bg-indigo-50/40 rounded-lg transition-colors"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-gray-900">{cafe.name}</span>
+                  {cafe.cuisine && <span className="text-[11px] text-indigo-600 font-medium">{cafe.cuisine}</span>}
+                </div>
+                {cafe.tagline && <p className="text-xs text-gray-600 mt-1">{cafe.tagline}</p>}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Display visible error state with retry action if session initialization fails
   if (sessionError) {
     return (
@@ -316,8 +399,22 @@ export default function OrderingPage() {
       {/* Header with title, My Orders, and mobile cart toggle */}
       <header className="flex items-center justify-between px-4 py-3 border-b border-gray-200 bg-white">
         <div>
-          <h1 className="text-base font-bold text-gray-900 leading-tight">Cafe Assistant</h1>
-          <p className="text-[11px] text-gray-500">{isClosed || completedOrder ? "Ordering completed" : "Ask for recommendations or dishes"}</p>
+          <select
+            aria-label="Switch cafe"
+            value={activeCafe.id}
+            onChange={(e) => {
+              const next = cafes.find((c) => c.id === e.target.value);
+              if (next) handleSelectCafe(next);
+            }}
+            className="text-base font-bold text-gray-900 bg-transparent border border-gray-200 rounded-md px-2 py-0.5 pr-6 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+          >
+            {cafes.map((cafe) => (
+              <option key={cafe.id} value={cafe.id}>
+                {cafe.name}
+              </option>
+            ))}
+          </select>
+          <p className="text-[11px] text-gray-500 mt-0.5">{isClosed || completedOrder ? "Ordering completed" : activeCafe.tagline || "Ask for recommendations or dishes"}</p>
         </div>
         <div className="flex items-center gap-2">
           {recentOrders.length > 0 && (
@@ -357,8 +454,10 @@ export default function OrderingPage() {
           <main className="flex-1 flex flex-col min-w-0">
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {messages.length === 0 && (
-                <div className="text-center py-10 text-xs text-gray-400">
-                  Welcome! Ask what you would like to eat or drink today.
+                <div className="text-center py-10 text-xs text-gray-500 space-y-1">
+                  <p className="font-semibold text-gray-700">Welcome to {activeCafe.name}!</p>
+                  {activeCafe.tagline && <p>{activeCafe.tagline}</p>}
+                  <p className="text-gray-400">Ask what you would like to eat or drink today.</p>
                 </div>
               )}
               {messages.map((m, idx) => (
@@ -450,6 +549,7 @@ export default function OrderingPage() {
             }
             const summary = {
               order_id: order.order_id,
+              cafe_name: order.cafe_name || activeCafe?.name || "",
               access_token: order.access_token,
               order_type: order.order_type,
               table_number: order.table_number,

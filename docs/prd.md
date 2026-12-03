@@ -5,7 +5,7 @@
 
 ## 1. Overview
 
-A chat-only ordering assistant for one cafe/restaurant. Customers order by chatting with the bot instead of using an app or waiting for staff. The bot's responsibility ends when the order is placed; billing and payment happen outside the system, handled by staff.
+A chat-only ordering assistant supporting multiple cafes. Customers pick a cafe (via table QR `?cafe=CAFE002` or the cafe picker) and order by chatting with the bot instead of using an app or waiting for staff. The bot's responsibility ends when the order is placed; billing and payment happen outside the system, handled by staff.
 
 ## 2. Goals
 
@@ -24,7 +24,7 @@ Payments and QR generation, user accounts/login, loyalty, multi-branch support, 
 - **Customer:** anyone visiting the cafe (dine-in or takeaway). Anonymous, no login.
 - **Staff:** cafe employees who view/update orders, manage availability, and review menu data. (Secondary user, minimal UI.)
 
-**Scope:** one individual cafe. If it has branches, still treated as a single cafe.
+**Scope:** multiple independent cafes (each with its own menu, sessions, orders, and staff login).
 
 ## 5. User flow
 
@@ -68,10 +68,10 @@ Order identification: dine-in requires a table number; takeaway requires a name 
 - FR-16: Staff can see menu items flagged for review (inferred fields, especially allergens).
 
 ### Menu ingestion
-- FR-17: Menu loaded from an Excel sheet; required columns: name, price, description.
-- FR-18: Optional columns: category, veg/non-veg, spice level, prep time, ingredients, allergens, available.
-- FR-19: Missing optional fields are extracted from descriptions by the LLM, stored as nullable and marked **inferred**.
-- FR-20: The ingestion script is validating, idempotent, and re-runnable; embeddings regenerate only when item text changes.
+- FR-17: Menus loaded from per-cafe Excel workbooks in `data/*.xlsx` (`Cafe` and `Menu` sheets; `Column Guide` ignored).
+- FR-18: Menu columns: `cafe_id`, `cafe_name`, `name`, `description`, `price`, `category`, `allergens`, `is_available`, `url`.
+- FR-19: Diet classification (`veg`, `non_veg`, `egg`, `unclear`) and reason are inferred from the description by the LLM during ingestion, stored internally, and marked **inferred** for staff review.
+- FR-20: The ingestion script is validating, idempotent, and re-runnable (`--dry-run` supported); embeddings regenerate only when semantic text (`name`, `category`, `description`, `allergens`) changes.
 
 ### Safety and guardrails
 - FR-21: Input guardrails: prompt-injection detection, off-topic detection, profanity filter, length limit.

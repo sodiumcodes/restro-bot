@@ -13,10 +13,14 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DBSession
 from app.core.config import settings
+from app.database.models.cafe import Cafe
 from app.database.models.session import ChatSession
 
 
 logger = logging.getLogger(__name__)
+
+class InvalidCafeError(Exception):
+    """Raised when a session is requested for an unknown cafe_id."""
 
 class SessionNotFoundError(Exception):
     """Raised when the requested chat session does not exist."""
@@ -30,16 +34,21 @@ class SessionCompletedError(Exception):
 class SessionClosedError(Exception):
     """Raised when the chat session is manually closed."""
 
-def create_chat_session(db: DBSession) -> ChatSession:
+def create_chat_session(db: DBSession, cafe_id: str) -> ChatSession:
     """
-    Create and persist a new customer chat session.
+    Create and persist a new customer chat session scoped to one cafe.
     Args:
         db: Active database session.
+        cafe_id: Identifier of the cafe the session belongs to.
     Returns:
         Newly created ChatSession object.
     """
+    normalized_cafe_id = cafe_id.strip()
+    cafe = db.get(Cafe, normalized_cafe_id)
+    if cafe is None:
+        raise InvalidCafeError(f"Cafe '{normalized_cafe_id}' not found.")
 
-    chat_session = ChatSession()
+    chat_session = ChatSession(cafe_id=cafe.cafe_id)
     try:
         db.add(chat_session)
         db.commit()
