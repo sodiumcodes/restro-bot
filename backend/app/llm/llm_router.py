@@ -13,6 +13,7 @@ Responsibilities:
 import logging
 from pathlib import Path
 from typing import Any, Type, TypeVar
+import httpx
 import yaml
 from pydantic import BaseModel
 from langchain_groq import ChatGroq
@@ -136,12 +137,16 @@ def create_llm(
             f"{api_key_name} is not configured."
         )
 
+    timeout_seconds = getattr(settings, "LLM_TIMEOUT_SECONDS", 15.0)
+
     if provider == "groq":
 
         return ChatGroq(
             model=model_name,
             api_key=api_key,
             temperature=temperature,
+            timeout=timeout_seconds,
+            max_retries=0,
         )
 
     elif provider == "openrouter":
@@ -151,6 +156,8 @@ def create_llm(
             api_key=api_key,
             base_url=settings.OPENROUTER_BASE_URL,
             temperature=temperature,
+            timeout=timeout_seconds,
+            max_retries=0,
         )
 
     raise ValueError(
@@ -191,6 +198,31 @@ def is_rate_limit_or_token_error(exception: Exception) -> bool:
         keyword in message
         for keyword in keywords
     )
+
+
+def is_retryable_llm_error(exception: Exception) -> bool:
+    """Return True for transient LLM failures (timeouts, connection errors, 429, 5xx)."""
+    if is_rate_limit_or_token_error(exception):
+        return True
+    if isinstance(exception, (TimeoutError, ConnectionError, httpx.TimeoutException, httpx.TransportError)):
+        return True
+    status_code = getattr(exception, "status_code", None)
+    if isinstance(status_code, int) and (status_code == 429 or 500 <= status_code < 600):
+        return True
+    message = str(exception).lower()
+    transient_keywords = (
+        "timed out",
+        "timeout",
+        "connection error",
+        "connection refused",
+        "service unavailable",
+        "bad gateway",
+        "internal server error",
+        "502",
+        "503",
+        "504",
+    )
+    return any(kw in message for kw in transient_keywords)
 
 
 # --------------------------------------------------
@@ -344,17 +376,17 @@ class LLMRouter:
 
                 last_error = exc
 
-                is_limit_error = is_rate_limit_or_token_error(exc)
+                is_retryable = is_retryable_llm_error(exc)
 
                 logger.warning(
                     f"LLM failed: {provider}. "
                     f"Model: {model_config['model']}. "
-                    f"Rate/token limit: {is_limit_error}. "
+                    f"Retryable: {is_retryable}. "
                     f"Error: {exc}"
                 )
 
-                # Stop immediately if the error is not retryable.
-                if not is_limit_error:
+                # Stop immediately if the error is not retryable (e.g. auth or validation error).
+                if not is_retryable:
                     raise
 
                 logger.info(
