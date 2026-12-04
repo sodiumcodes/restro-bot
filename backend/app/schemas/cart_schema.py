@@ -30,10 +30,9 @@ class CartItemUpdate(BaseModel):
     @field_validator("special_request", mode="before")
     @classmethod
     def clean_special_request(cls, value: str | None) -> str | None:
-        # Strip whitespace and store empty notes as None
+        # Strip whitespace but keep "" so update_item can distinguish "clear note" from "unchanged" (None).
         if isinstance(value, str):
-            cleaned = value.strip()
-            return cleaned if cleaned else None
+            return value.strip()
         return value
 
 class CartItemRemove(BaseModel):

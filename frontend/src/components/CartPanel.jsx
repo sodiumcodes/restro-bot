@@ -7,6 +7,7 @@ import CancelOrderButton from "./CancelOrderButton";
 export default function CartPanel({
   cart,
   staleNotice,
+  cartError = null,
   isOpen,
   onClose,
   onUpdateItem,
@@ -55,6 +56,13 @@ export default function CartPanel({
         {!isOrderPlaced && staleNotice && (
           <div className="p-2.5 mx-4 mt-2 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
             {staleNotice}
+          </div>
+        )}
+
+        {/* Visible cart mutation error banner */}
+        {!isOrderPlaced && cartError && (
+          <div className="p-2.5 mx-4 mt-2 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+            {cartError}
           </div>
         )}
 

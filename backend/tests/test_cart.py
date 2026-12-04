@@ -87,3 +87,16 @@ def test_unknown_session_rejected():
     db = _mock_db(session_exists=False)
     with pytest.raises(cart_service.SessionNotFoundError):
         cart_service.get_cart(db, sid)
+
+
+def test_clear_special_request_with_empty_string():
+    from app.schemas.cart_schema import CartItemUpdate
+
+    payload = CartItemUpdate(item_id=1, special_request="   ", expected_version=2)
+    assert payload.special_request == ""
+
+    sid, item = uuid4(), MenuItem(id=1, name="Coffee", price=Decimal("150.00"), is_available=True, deleted_at=None)
+    cart = Cart(session_id=sid, state={"lines": [{"item_id": 1, "quantity": 1, "special_request": "no sugar"}]}, version=2)
+    db = _mock_db(item=item, cart=cart)
+    res = cart_service.update_item(db, sid, item_id=1, quantity=None, special_request=payload.special_request, expected_version=2)
+    assert res.lines[0].special_request is None

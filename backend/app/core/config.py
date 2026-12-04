@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     # Rate limiting configuration
     CHAT_RATE_LIMIT: str = "10/minute"
     SESSION_RATE_LIMIT: str = "5/minute"
+    STAFF_LOGIN_RATE_LIMIT: str = "5/minute"
 
     # Session and order lifecycle configuration
     SESSION_IDLE_TTL_MINUTES: int = 120
@@ -47,8 +48,7 @@ class Settings(BaseSettings):
     LLM_MAX_RETRIES: int = 2
     PRIMARY_LLM_PROVIDER: str = "groq"
     GROQ_API_KEY: str | None = None
-    STAFF_API_KEY: str | None = None
-    JWT_SECRET_KEY: str = "dev-staff-jwt-secret-change-in-prod"
+    JWT_SECRET_KEY: str | None = None
     JWT_EXPIRE_MINUTES: int = 480
 
     # Pydantic settings configuration
