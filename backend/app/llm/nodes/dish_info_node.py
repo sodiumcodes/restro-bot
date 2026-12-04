@@ -38,7 +38,7 @@ def find_asked_dishes(asked: list[str], query: str, menu: list[dict]) -> list[di
     return list(found.values())
 
 
-def _format_price(price: str) -> str:
+def format_price(price: str) -> str:
     amount = Decimal(str(price))
     return f"₹{int(amount)}" if amount == amount.to_integral_value() else f"₹{amount:.2f}"
 
@@ -83,7 +83,7 @@ def _detail_answer(item: dict, concerns: list[str]) -> str:
     return " ".join(parts)
 
 
-def _either(names: list[str]) -> str:
+def format_either(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
@@ -107,13 +107,13 @@ def _dish_answer(state: AgentState) -> str:
     parts = []
     for dish in available[:MAX_DISHES]:
         if state.get("asks_price"):
-            parts.append(f"{dish['name']} is {_format_price(dish['price'])}.")
+            parts.append(f"{dish['name']} is {format_price(dish['price'])}.")
         if details and one_dish:
             parts.append(_detail_answer(dish, concerns))
         elif state.get("asks_allergens"):
             parts.append(_allergen_answer(dish, concerns))
     if details and not one_dish:
-        names = _either([d["name"] for d in available[:MAX_DISHES]])
+        names = format_either([d["name"] for d in available[:MAX_DISHES]])
         parts.append(f"Which one would you like to hear about: {names}?")
     if len(available) > MAX_DISHES:
         parts.append("There are more matches, so tell me which one you mean.")

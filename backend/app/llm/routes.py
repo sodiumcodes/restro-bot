@@ -3,6 +3,10 @@ from app.llm.state import AgentState
 
 def route_after_user_input(state: AgentState) -> str:
     """Route conversation after customer input analysis."""
+    # Only a cart request may change the cart. "Add something cheaper" has to search first.
+    if state.get("intent") == "cart_action" and (state.get("cart_actions") or not state.get("wants_cheaper")):
+        return "cart"
+
     # Dish and cafe facts come from stored data, not from the reply model.
     if needs_data_answer(state):
         return "dish_info"
@@ -22,7 +26,6 @@ def route_after_user_input(state: AgentState) -> str:
         "greeting",
         "general_question",
         "preference_only",
-        "cart_action",
     ):
         return "respond"
 

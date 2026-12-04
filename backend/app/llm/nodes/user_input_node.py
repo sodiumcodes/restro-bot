@@ -115,6 +115,7 @@ def build_user_input_node(llm):
             "asks_allergens": result.asks_allergens and not result.wants_cheaper,
             "asks_details": result.asks_details and not result.wants_cheaper,
             "wants_cheaper": result.wants_cheaper,
+            "cart_actions": [a.model_dump() for a in result.cart_actions],
             # Without history the customer's own words are already complete.
             "search_query": result.search_query.strip() if history else "",
             "cafe_topics": result.cafe_topics,
@@ -214,13 +215,7 @@ def build_response_generation_node(llm):
         options = None
         cheaper_search = state.get("wants_cheaper") and state.get("price_limited")
 
-        # Cart functionality is not connected yet.
-        if intent == "cart_action":
-            response_text = (
-                "I can help with cart operations once that functionality is available. I haven't made any changes to your cart."
-            )
-
-        elif cheaper_search and not state.get("retrieved_items"):
+        if cheaper_search and not state.get("retrieved_items"):
             response_text = (
                 "I couldn't find anything cheaper than that to suit you. "
                 "Want to try a different kind of dish?"

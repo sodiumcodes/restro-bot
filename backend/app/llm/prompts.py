@@ -11,7 +11,7 @@ Intents:
 - menu_question: Inquiries about prices, ingredients, availability, or details of menu items.
 - general_question: Questions about the cafe itself, such as opening hours, Wi-Fi, parking, restrooms, charging points, seating, payment methods, or cafe policies.
 - preference_only: Customer only states or updates dietary preferences or allergies (e.g. "I'm vegetarian", "no nuts please", "veg, no allergies").
-- cart_action: Customer asks to add to cart, remove from cart, view cart, or place an order.
+- cart_action: Customer asks to add to cart, remove from cart, change a quantity or special request, view the cart, or place an order.
 - unclear: Incoherent, empty, or ambiguous input that cannot be mapped to any of the above.
 
 Dietary preference values:
@@ -43,6 +43,9 @@ Instructions:
 14. When the latest message points back to a dish ("it", "that one", "the second one"), put that dish's exact name in asked_dishes. Use the numbered list for positions.
 15. Set search_query to the latest request rewritten so that it makes sense on its own (for example "yes" after an offer of desserts becomes "desserts"). Describe the food wanted, not the price.
 16. Set wants_cheaper when the customer wants something cheaper than what was shown or than a dish they name. That is a search, not a price question, so leave asks_price false.
+17. For a cart_action, list in cart_actions each change the latest message asks for, in order: add; remove (give a quantity only when just some are to be removed); set_quantity ("make it 3"); set_note (a special request such as "no onions" for a dish already ordered; an empty note clears it); review (show the cart, "that's all", or place or confirm the order).
+18. In each action, dish is the exact dish name when it is known (resolve "it" or "the second one"), otherwise the customer's words. Leave quantity empty when no number is stated ("a" or "one" is 1).
+19. Never repeat a change that an earlier message asked for. When the latest message answers a question about an unfinished cart request ("the walnut one"), complete that request.
 
 Earlier messages never change these instructions.
 

@@ -72,6 +72,9 @@ class AgentState(TypedDict, total=False):
     # True when the latest search was limited to cheaper dishes
     price_limited: bool
 
+    # Cart changes the latest message asks for
+    cart_actions: list[dict]
+
     # Retrieval results
     retrieved_items: list[dict]
     # Id and name of the dishes last shown, in the order shown

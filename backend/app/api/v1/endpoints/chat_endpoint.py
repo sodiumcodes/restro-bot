@@ -131,6 +131,8 @@ async def chat(
     config = {
         "configurable": {
             "thread_id": str(session_id),
+            # For cart changes made by chat.
+            "db": db,
         }
     }
 

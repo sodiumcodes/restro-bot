@@ -30,6 +30,14 @@
 - A follow-up such as "yes" is rewritten into a complete menu search.
 - "Something cheaper" searches below a price taken from the database: the dish the customer names, otherwise the cheapest one last shown. If nothing is cheaper, the bot says so.
 
+### Cart changes by chat
+- The model only names actions (add, remove, set quantity, set note, review), dishes, quantities and notes. Backend code resolves the dish within the session's cafe and changes the cart through the cart service, retrying once on a stale version. Confirmations are written from what the service returned.
+- Only a message classified as a cart request changes the cart, and only that message's actions run.
+- Several matching dishes: the bot asks which. No quantity: it adds 1 and says so. Over `CART_MAX_QUANTITY`: it explains the limit. Removing or changing matches against what is in the cart.
+- Declared allergies without named allergens: the bot asks which before adding. A dish matching a declared allergy is added with the cart's allergy warning.
+- "Place my order" shows the cart and asks the customer to press Confirm. Chat never places an order.
+- Emptying the whole cart at once is left to the cart panel.
+
 ## 3. Persona and tone
 
 Friendly, brief, and helpful, like a good waiter. English only. No long paragraphs; at most 3 to 4 suggestions per reply.

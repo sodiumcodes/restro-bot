@@ -71,7 +71,7 @@ def get_cafe_menu_summary(db: Session, cafe_id: str) -> list[dict]:
     """Return the customer-facing fields of all non-deleted items of a cafe."""
     statement = (
         select(
-            MenuItem.name, MenuItem.price, MenuItem.is_available, MenuItem.allergens,
+            MenuItem.id, MenuItem.name, MenuItem.price, MenuItem.is_available, MenuItem.allergens,
             MenuItem.description, MenuItem.category, MenuItem.diet_label, MenuItem.inferred_fields,
         )
         .where(
