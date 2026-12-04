@@ -37,3 +37,4 @@ class RateLimiter:
 
 chat_limiter = RateLimiter(settings.CHAT_RATE_LIMIT)
 session_limiter = RateLimiter(settings.SESSION_RATE_LIMIT)
+staff_login_limiter = RateLimiter(settings.STAFF_LOGIN_RATE_LIMIT)

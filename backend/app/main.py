@@ -9,13 +9,17 @@ Responsibilities:
 - Manage application startup and shutdown.
 """
 
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.core.security import is_jwt_secret_valid
 from app.llm.llm_router import get_llm
 from app.llm.graph import build_graph
 from app.llm.retrieval import MenuRetriever
+
+logger = logging.getLogger(__name__)
 
 # --------------------------------------------------
 # Application lifespan
@@ -28,6 +32,11 @@ async def lifespan(app: FastAPI):
     """
 
     print("\nStarting Cafe Chatbot...")
+    if not is_jwt_secret_valid(settings.JWT_SECRET_KEY):
+        logger.warning(
+            "JWT_SECRET_KEY is missing, default, or shorter than 32 characters; "
+            "staff login and token verification are disabled."
+        )
 
     # Step 1: Initialize LLM router.
     llm = get_llm(temperature=0.0)

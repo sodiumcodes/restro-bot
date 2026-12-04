@@ -1,7 +1,8 @@
 """Staff endpoints for JWT login, order tracking, availability, and review management."""
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from app.api.v1.router import staff_auth_router, staff_router as router
+from app.core.rate_limit import staff_login_limiter
 from app.core.security import verify_staff_token
 from app.database.connection import get_db
 from app.schemas.order_schema import OrderResponse
@@ -27,8 +28,13 @@ def _handle_staff_error(e: Exception) -> None:
 
 
 @staff_auth_router.post("/login", response_model=StaffLoginResponse)
-def staff_login(payload: StaffLoginRequest, db: Session = Depends(get_db)) -> StaffLoginResponse:
+def staff_login(
+    payload: StaffLoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> StaffLoginResponse:
     """Authenticate a staff user and return a cafe-scoped JWT."""
+    staff_login_limiter.check(request)
     try:
         return staff_service.authenticate_staff(db, payload.username, payload.password)
     except Exception as e:
