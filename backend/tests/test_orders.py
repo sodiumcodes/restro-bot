@@ -96,3 +96,25 @@ def test_unknown_session_and_second_order():
         order_service.create_order(_mock_db(session_exists=False), sid, "dine_in", 1, "1", None, "k1")
     with pytest.raises(order_service.OrderSessionClosedError):
         order_service.create_order(_mock_db(order_exists=True), sid, "dine_in", 1, "1", None, "k2")
+
+
+def test_unavailable_error_lists_every_affected_item_and_the_current_cart():
+    sid = uuid4()
+    soup = MenuItem(id=2, name="Soup", price=Decimal("120.00"), is_available=False, deleted_at=None)
+    pie = MenuItem(id=3, name="Pie", price=Decimal("90.00"), is_available=True, deleted_at=datetime.now(timezone.utc))
+    coffee = MenuItem(id=1, name="Coffee", price=Decimal("150.00"), is_available=True, deleted_at=None)
+    cart = Cart(session_id=sid, state={"lines": [
+        {"item_id": 1, "quantity": 1}, {"item_id": 2, "quantity": 1}, {"item_id": 3, "quantity": 1},
+    ]}, version=4)
+    db = _mock_db(cart=cart)
+    db.scalars.return_value.all.return_value = [coffee, soup, pie]
+
+    with pytest.raises(order_service.ItemUnavailableError) as exc_info:
+        order_service.create_order(db, sid, "dine_in", 4, "1", None, "k1")
+
+    error = exc_info.value
+    assert "Soup" in str(error) and "Pie" in str(error)
+    assert [(i.item_id, i.name) for i in error.current_cart.unavailable_lines] == [(2, "Soup"), (3, "Pie")]
+    assert error.current_cart.version == 4 and error.current_cart.total == Decimal("150.00")
+    db.commit.assert_not_called()
+    db.add.assert_not_called()

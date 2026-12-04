@@ -17,7 +17,15 @@ export default function OrderModal({ sessionId, cart, isOpen, onClose, onSuccess
     idempotencyKeyRef.current = "order_" + Math.random().toString(36).substring(2) + Date.now();
   }
 
+  const hasUnavailable = (cart.unavailable_lines?.length || 0) > 0;
+
   if (!isOpen) return null;
+
+  // The modal stays mounted while hidden, so an old error would reappear on reopening
+  const handleClose = () => {
+    setErrorMsg("");
+    onClose();
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -47,11 +55,14 @@ export default function OrderModal({ sessionId, cart, isOpen, onClose, onSuccess
       onSuccess(orderResult);
     } catch (err) {
       if (err.status === 409) {
-        if (typeof err.detail === "object" && err.detail?.version) {
+        if (err.detail?.code === "item_unavailable") {
+          onStaleCart(err.detail.cart);
+          setErrorMsg(err.detail.message);
+        } else if (typeof err.detail === "object" && err.detail?.version) {
           onStaleCart(err.detail);
           setErrorMsg("Cart was modified. Please review updated items and retry.");
         } else {
-          setErrorMsg(err.message || "An item is no longer available. Please update your cart.");
+          setErrorMsg(err.message || "Could not place the order. Please review your cart.");
         }
       } else if (err.status === 429) {
         setErrorMsg("Too many requests. Please wait a moment before retrying.");
@@ -120,7 +131,7 @@ export default function OrderModal({ sessionId, cart, isOpen, onClose, onSuccess
           <div className="pt-2 flex gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               disabled={submitting}
               className="flex-1 py-2 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded"
             >
@@ -128,7 +139,7 @@ export default function OrderModal({ sessionId, cart, isOpen, onClose, onSuccess
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || hasUnavailable}
               className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded"
             >
               {submitting ? "Placing..." : "Confirm Order"}

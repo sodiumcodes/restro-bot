@@ -9,7 +9,7 @@ from app.core.config import settings
 from app.database.models import Cart, ChatSession, MenuItem, Order
 from app.services import session_service
 from app.services.session_service import SessionNotFoundError
-from app.schemas.cart_schema import CartLineResponse, CartResponse
+from app.schemas.cart_schema import CartLineResponse, CartResponse, UnavailableCartLine
 
 # Base exception for all cart-related errors.
 class CartError(Exception):
@@ -42,7 +42,8 @@ def _validate_session(db: Session, session_id: UUID) -> None:
     except (session_service.SessionCompletedError, session_service.SessionClosedError) as e:
         raise SessionClosedError(str(e))
 
-def _build_response( session_id: UUID, version: int, lines_data: list[dict], db: Session )-> CartResponse:
+def build_cart_response( session_id: UUID, version: int, lines_data: list[dict], db: Session,
+                         cafe_id: str | None = None )-> CartResponse:
     """Build the cart response using current menu item details and DB prices."""
 
     # Return an empty cart with a zero total when no items exist.
@@ -63,13 +64,17 @@ def _build_response( session_id: UUID, version: int, lines_data: list[dict], db:
         ).all()
     }
 
-    lines, total = [], Decimal("0.00")
+    lines, unavailable, total = [], [], Decimal("0.00")
 
     for l in lines_data:
         item = items.get(l["item_id"])
 
-        # Exclude items that no longer exist, are deleted, or are unavailable.
-        if not item or item.deleted_at or not item.is_available:
+        # Listed apart and left out of the total, so the customer can see and remove them.
+        other_cafe = bool(item and cafe_id and item.cafe_id != cafe_id)
+        if not item or other_cafe or item.deleted_at or not item.is_available:
+            # Never reveal another cafe's dish name.
+            name = item.name if item and not other_cafe else "An item no longer on the menu"
+            unavailable.append(UnavailableCartLine(item_id=l["item_id"], name=name))
             continue
 
         # Calculate the line total using the current database price.
@@ -94,7 +99,8 @@ def _build_response( session_id: UUID, version: int, lines_data: list[dict], db:
         session_id=session_id,
         version=version,
         lines=lines,
-        total=total
+        total=total,
+        unavailable_lines=unavailable
     )
 
 def _create_cart_if_missing(db: Session, session_id: UUID) -> None:
@@ -120,7 +126,7 @@ def get_cart(db: Session, session_id: UUID) -> CartResponse:
         cart = db.get(Cart, session_id)
 
     # Build the response using the latest menu item details.
-    return _build_response(
+    return build_cart_response(
         session_id,
         cart.version,
         cart.state.get("lines", []),
@@ -259,7 +265,7 @@ def _mutate_cart(
         if cart.version != expected_version:
             # Return the latest cart state so the client can resolve the conflict.
             raise StaleCartVersionError(
-                _build_response(
+                build_cart_response(
                     session_id,
                     cart.version,
                     cart.state.get("lines", []),
@@ -285,7 +291,7 @@ def _mutate_cart(
         raise
 
     # Return the updated cart with recalculated totals.
-    return _build_response(session_id, new_version, new_lines, db)
+    return build_cart_response(session_id, new_version, new_lines, db)
 
 def remove_item(
     db: Session,

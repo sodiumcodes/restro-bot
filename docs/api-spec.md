@@ -66,10 +66,11 @@ Response:
       "special_request": "less spicy"
     }
   ],
-  "total": 440.00
+  "total": 440.00,
+  "unavailable_lines": [ { "item_id": 7, "name": "Cold Coffee" } ]
 }
 ```
-All numbers and the version are supplied by the backend.
+All numbers and the version are supplied by the backend. `unavailable_lines` holds cart lines that are sold out or off the menu. They are not part of `total`, block ordering, and are removed like any other line.
 
 ### `POST /api/v1/cart/{session_id}/items`
 Add an item line or increment quantity in the cart.
@@ -124,7 +125,7 @@ Response `201`:
   "message": "Your order is placed. Our staff will share the final bill and payment QR with you."
 }
 ```
-Errors: `409` an item is no longer available (body lists affected items), idempotency key reused with a different request, or a cart changed since the client last loaded it; `422` validation (missing table or contact, empty cart), `404` unknown session.
+Errors: `409` an item is no longer available (`detail` is `{ "code": "item_unavailable", "message": "...", "unavailable_items": [ { "item_id": 7, "name": "Cold Coffee" } ], "cart": { ... } }`), idempotency key reused with a different request, or a cart changed since the client last loaded it; `422` validation (missing table or contact, empty cart), `404` unknown session.
 
 ## Staff endpoints (JWT Bearer scoped to the staff user's cafe)
 

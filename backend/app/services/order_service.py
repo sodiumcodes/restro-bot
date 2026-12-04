@@ -19,13 +19,20 @@ class OrderNotFoundError(OrderError): """Order not found."""
 class OrderForbiddenError(OrderError): """Invalid or missing order access token."""
 class OrderCancelError(OrderError): """Order cannot be cancelled."""
 class EmptyCartError(OrderError): """Cart is empty."""
-class ItemUnavailableError(OrderError): """Item unavailable at placement."""
 class IdempotencyConflictError(OrderError): """Key reused with different payload."""
 class StaleCartError(OrderError):
     """Raised when cart version differs from client confirmation."""
     def __init__(self, current_cart):
         self.current_cart = current_cart
         super().__init__("Stale cart version.")
+
+class ItemUnavailableError(OrderError):
+    """Raised when cart items can no longer be ordered; carries the cart so the client can fix it."""
+    def __init__(self, current_cart):
+        self.current_cart = current_cart
+        names = ", ".join(line.name for line in current_cart.unavailable_lines)
+        verb, them = ("is", "it") if len(current_cart.unavailable_lines) == 1 else ("are", "them")
+        super().__init__(f"Sorry, {names} {verb} no longer available. Please remove {them} from your cart to continue.")
 
 
 def _get_db_now(db: Session) -> datetime:
@@ -173,13 +180,16 @@ def _create_order_locked(db: Session, session_id: UUID, order_type: str, cart_ve
             for m in db.scalars(select(MenuItem)
             .where(MenuItem.id.in_(item_ids))).all()
         }
+    current_cart = cart_service.build_cart_response(
+        session_id, cart.version, lines_data, db, cafe_id=chat_session.cafe_id
+    )
+    if current_cart.unavailable_lines:
+        raise ItemUnavailableError(current_cart)
+
     order_items_to_create, total_amount = [], Decimal("0.00")
 
     for l in lines_data:
-        m = menu_items.get(l["item_id"])
-        if not m or m.deleted_at or not m.is_available or m.cafe_id != chat_session.cafe_id:
-            name = m.name if m else f"Item {l['item_id']}"
-            raise ItemUnavailableError(f"Menu item '{name}' is no longer available.")
+        m = menu_items[l["item_id"]]
         unit_price = Decimal(str(m.price))
         line_tot = unit_price * l["quantity"]
         total_amount += line_tot

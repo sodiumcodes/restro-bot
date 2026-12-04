@@ -100,3 +100,16 @@ def test_clear_special_request_with_empty_string():
     db = _mock_db(item=item, cart=cart)
     res = cart_service.update_item(db, sid, item_id=1, quantity=None, special_request=payload.special_request, expected_version=2)
     assert res.lines[0].special_request is None
+
+
+def test_unavailable_line_is_listed_without_price_and_can_be_removed():
+    sid, item = uuid4(), MenuItem(id=1, name="Coffee", price=Decimal("150.00"), is_available=False, deleted_at=None)
+    cart = Cart(session_id=sid, state={"lines": [{"item_id": 1, "quantity": 2}]}, version=2)
+    db = _mock_db(item=item, cart=cart)
+
+    listed = cart_service.get_cart(db, sid)
+    assert listed.lines == [] and listed.total == Decimal("0.00")
+    assert [(l.item_id, l.name) for l in listed.unavailable_lines] == [(1, "Coffee")]
+
+    res = cart_service.remove_item(db, sid, item_id=1, expected_version=2)
+    assert res.version == 3 and res.unavailable_lines == [] and cart.state["lines"] == []

@@ -27,7 +27,16 @@ def _handle_order_error(e: Exception) -> None:
         raise HTTPException(status_code=409, detail=e.current_cart.model_dump(mode="json"))
     if isinstance(e, OrderSessionExpiredError):
         raise HTTPException(status_code=410, detail=str(e))
-    if isinstance(e, (ItemUnavailableError, IdempotencyConflictError, OrderSessionClosedError, OrderCancelError)):
+    if isinstance(e, ItemUnavailableError):
+        # Structured so the client can show which lines to remove without a second request.
+        cart = e.current_cart.model_dump(mode="json")
+        raise HTTPException(status_code=409, detail={
+            "code": "item_unavailable",
+            "message": str(e),
+            "unavailable_items": cart["unavailable_lines"],
+            "cart": cart,
+        })
+    if isinstance(e, (IdempotencyConflictError, OrderSessionClosedError, OrderCancelError)):
         raise HTTPException(status_code=409, detail=str(e))
     if isinstance(e, (OrderSessionNotFoundError, OrderNotFoundError)):
         raise HTTPException(status_code=404, detail=str(e))
