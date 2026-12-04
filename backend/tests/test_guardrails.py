@@ -77,7 +77,8 @@ async def test_chat_endpoint_replaces_unavailable_dish(monkeypatch):
     fake_request = MagicMock()
     fake_request.app.state.graph = fake_graph
 
-    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda req: None)
+    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda *a, **kw: None)
+    monkeypatch.setattr(chat_endpoint.chat_ip_limiter, "check", lambda *a, **kw: None)
     monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
     monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: None)
     monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
@@ -123,7 +124,8 @@ async def test_chat_endpoint_persists_cart_allergen_warnings(monkeypatch):
     fake_request = MagicMock()
     fake_request.app.state.graph = fake_graph
 
-    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda req: None)
+    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda *a, **kw: None)
+    monkeypatch.setattr(chat_endpoint.chat_ip_limiter, "check", lambda *a, **kw: None)
     monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
     monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: saved_messages.append(kw))
     monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
@@ -185,6 +187,20 @@ def test_rate_limiter_blocks_and_retry_after():
         limiter.check(mock_request)
     assert exc_info.value.status_code == 429
     assert "Retry-After" in exc_info.value.headers
+
+
+def test_rate_limiter_scopes_by_session_key():
+    limiter = rate_limit.RateLimiter("2/minute")
+    mock_request = MagicMock()
+    mock_request.client.host = "10.0.0.1"
+
+    # Two customers on the same Wi-Fi IP get independent per-session buckets.
+    limiter.check(mock_request, key="session:a")
+    limiter.check(mock_request, key="session:a")
+    limiter.check(mock_request, key="session:b")
+    with pytest.raises(HTTPException) as exc_info:
+        limiter.check(mock_request, key="session:a")
+    assert exc_info.value.status_code == 429
 
 
 def test_fallback_logging_records_to_db(monkeypatch):

@@ -255,7 +255,8 @@ async def test_removing_allergy_chip_does_not_readd_via_llm(monkeypatch):
     fake_request = MagicMock()
     fake_request.app.state.graph = graph
 
-    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda req: None)
+    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda *a, **kw: None)
+    monkeypatch.setattr(chat_endpoint.chat_ip_limiter, "check", lambda *a, **kw: None)
     monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
     monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: None)
     monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
@@ -331,7 +332,8 @@ async def test_two_turn_recommendation_then_greeting_clears_suggestions_and_opti
     fake_request = MagicMock()
     fake_request.app.state.graph = graph
 
-    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda req: None)
+    monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda *a, **kw: None)
+    monkeypatch.setattr(chat_endpoint.chat_ip_limiter, "check", lambda *a, **kw: None)
     monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
     monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: None)
     monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)

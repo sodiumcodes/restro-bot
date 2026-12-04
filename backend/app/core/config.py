@@ -22,9 +22,13 @@ class Settings(BaseSettings):
     MAX_MESSAGE_LENGTH: int = 500
     CART_MAX_QUANTITY: int = 10
 
-    # Rate limiting configuration
+    # Rate limiting configuration (in-memory; assumes a single worker process)
     CHAT_RATE_LIMIT: str = "10/minute"
-    SESSION_RATE_LIMIT: str = "5/minute"
+    CHAT_IP_RATE_LIMIT: str = "120/minute"
+    SESSION_RATE_LIMIT: str = "30/minute"
+    CART_RATE_LIMIT: str = "30/minute"
+    CART_IP_RATE_LIMIT: str = "180/minute"
+    ORDER_RATE_LIMIT: str = "20/minute"
     STAFF_LOGIN_RATE_LIMIT: str = "5/minute"
 
     # Session and order lifecycle configuration
@@ -46,6 +50,7 @@ class Settings(BaseSettings):
     LLM_MODELS_CONFIG: str = "app/config/llm_models.yaml"
     LLM_TEMPERATURE: float = 0.0
     LLM_MAX_RETRIES: int = 2
+    LLM_TIMEOUT_SECONDS: float = 15.0
     PRIMARY_LLM_PROVIDER: str = "groq"
     GROQ_API_KEY: str | None = None
     JWT_SECRET_KEY: str | None = None

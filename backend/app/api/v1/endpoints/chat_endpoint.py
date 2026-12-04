@@ -24,7 +24,7 @@ from app.core.constants import (
     DEFAULT_ALLERGENS_ASKED,
 )
 from app.core.guardrails import validate_input, validate_output
-from app.core.rate_limit import chat_limiter
+from app.core.rate_limit import chat_ip_limiter, chat_limiter
 from app.database.connection import get_db
 from app.database.models.cafe import Cafe
 from app.database.models.order import Order
@@ -68,8 +68,9 @@ async def chat(
     """
     
     session_id: UUID = payload.session_id
-    # Apply rate limiting per client IP
-    chat_limiter.check(request)
+    # Apply rate limiting per session and a higher cap per client IP
+    chat_limiter.check(request, key=f"session:{session_id}")
+    chat_ip_limiter.check(request)
 
     # Validate input guardrails before database persistence or graph execution
     is_valid, refusal_or_error = validate_input(payload.message)

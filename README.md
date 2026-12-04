@@ -66,7 +66,7 @@ EMBEDDING_MODEL=                     # fill after checking OpenRouter's current 
 EMBEDDING_DIM=384                    # must match the model and the pgvector column
 
 # App
-STAFF_API_KEY=                       # protects staff/admin endpoints
+JWT_SECRET_KEY=                      # >= 32-char secret for staff JWT auth
 CORS_ORIGINS=http://localhost:3000
 MAX_MESSAGE_LENGTH=500
 ```

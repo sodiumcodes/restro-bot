@@ -1,7 +1,8 @@
 """Orders API endpoints for Cafe Chatbot."""
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 from app.api.v1.router import order_router as router
+from app.core.rate_limit import order_limiter
 from app.database.connection import get_db
 from app.schemas.order_schema import OrderCreateRequest, OrderResponse
 from app.services.order_service import (
@@ -40,10 +41,12 @@ def _handle_order_error(e: Exception) -> None:
 @router.post("", response_model=OrderResponse, status_code=201)
 def place_order(
     payload: OrderCreateRequest,
+    request: Request,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
 ) -> OrderResponse:
     """Confirm and place an order using explicit checkout and idempotency."""
+    order_limiter.check(request)
     if not idempotency_key or not idempotency_key.strip():
         raise HTTPException(status_code=422, detail="Idempotency-Key header is required.")
 
@@ -64,10 +67,12 @@ def place_order(
 @router.get("/{order_id}", response_model=OrderResponse)
 def get_customer_order(
     order_id: int,
+    request: Request,
     order_token: str | None = Header(default=None, alias="X-Order-Token"),
     db: Session = Depends(get_db),
 ) -> OrderResponse:
     """Retrieve an order for the customer using per-order cryptographic token."""
+    order_limiter.check(request)
     if not order_token or not order_token.strip():
         raise HTTPException(status_code=401, detail="X-Order-Token header is required.")
     try:
@@ -79,10 +84,12 @@ def get_customer_order(
 @router.post("/{order_id}/cancel", response_model=OrderResponse)
 def cancel_customer_order(
     order_id: int,
+    request: Request,
     order_token: str | None = Header(default=None, alias="X-Order-Token"),
     db: Session = Depends(get_db),
 ) -> OrderResponse:
     """Cancel an order within the allowed window using per-order cryptographic token."""
+    order_limiter.check(request)
     if not order_token or not order_token.strip():
         raise HTTPException(status_code=401, detail="X-Order-Token header is required.")
     try:
