@@ -5,9 +5,12 @@ import {
   staffLogin, staffGetOrders, staffUpdateOrderStatus,
   staffGetMenu, staffToggleAvailability, staffGetReviewItems, staffReviewItem,
 } from "../../lib/api";
+import StaffOrdersSection from "../../components/StaffOrdersSection";
+import StaffMenuSection from "../../components/StaffMenuSection";
 
 const STAFF_TOKEN_KEY = "cafe_staff_jwt";
 const STAFF_CAFE_KEY = "cafe_staff_cafe_id";
+const POLL_INTERVAL_MS = 15000;
 
 export default function StaffPage() {
   const [token, setToken] = useState(null);
@@ -15,34 +18,55 @@ export default function StaffPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [updatingOrderId, setUpdatingOrderId] = useState(null);
+  const [busyItemId, setBusyItemId] = useState(null);
   const [orders, setOrders] = useState([]);
   const [menu, setMenu] = useState([]);
   const [reviewItems, setReviewItems] = useState([]);
 
   const loadData = useCallback(async (jwt) => {
+    setLoading(true);
     try {
       const [o, m, r] = await Promise.all([staffGetOrders(jwt), staffGetMenu(jwt), staffGetReviewItems(jwt)]);
       setOrders(o || []);
       setMenu(m || []);
       setReviewItems(r || []);
+      setError("");
     } catch (e) {
       if (e.status === 401) {
         window.localStorage.removeItem(STAFF_TOKEN_KEY);
         window.localStorage.removeItem(STAFF_CAFE_KEY);
         setToken(null);
-      } else setError(e.message);
+      } else {
+        setError(e.message || "Failed to load staff data.");
+      }
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     const saved = window.localStorage.getItem(STAFF_TOKEN_KEY);
     const savedCafe = window.localStorage.getItem(STAFF_CAFE_KEY) || "";
-    if (saved) { setToken(saved); setCafeId(savedCafe); loadData(saved); }
+    if (saved) {
+      setToken(saved);
+      setCafeId(savedCafe);
+      loadData(saved);
+    }
   }, [loadData]);
+
+  // Poll orders and menu every 15s while logged in so kitchen staff see new orders automatically.
+  useEffect(() => {
+    if (!token) return;
+    const timer = setInterval(() => loadData(token), POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [token, loadData]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setError("");
+    setLoading(true);
     try {
       const res = await staffLogin(username, password);
       window.localStorage.setItem(STAFF_TOKEN_KEY, res.access_token);
@@ -51,7 +75,50 @@ export default function StaffPage() {
       setCafeId(res.cafe_id);
       setPassword("");
       loadData(res.access_token);
-    } catch (err) { setError(err.message || "Login failed"); }
+    } catch (err) {
+      setError(err.message || "Login failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpdateStatus = async (orderId, nextStatus) => {
+    setError("");
+    setUpdatingOrderId(orderId);
+    try {
+      await staffUpdateOrderStatus(token, orderId, nextStatus);
+      await loadData(token);
+    } catch (err) {
+      setError(err.message || "Could not update order status.");
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleApproveReview = async (item) => {
+    setError("");
+    setBusyItemId(item.id);
+    try {
+      await staffReviewItem(token, item.id, { diet_label: item.diet_label, needs_review: false });
+      await loadData(token);
+    } catch (err) {
+      setError(err.message || "Could not approve item.");
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const handleToggleAvailability = async (item) => {
+    setError("");
+    setBusyItemId(item.id);
+    try {
+      await staffToggleAvailability(token, item.id, !item.is_available);
+      await loadData(token);
+    } catch (err) {
+      setError(err.message || "Could not update item availability.");
+    } finally {
+      setBusyItemId(null);
+    }
   };
 
   if (!token) {
@@ -62,7 +129,9 @@ export default function StaffPage() {
           {error && <p className="text-xs text-red-600">{error}</p>}
           <input type="text" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} required className="w-full text-xs px-3 py-2 border rounded-lg" />
           <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required className="w-full text-xs px-3 py-2 border rounded-lg" />
-          <button type="submit" className="w-full py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg">Sign In</button>
+          <button type="submit" disabled={loading} className="w-full py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg">
+            {loading ? "Signing In..." : "Sign In"}
+          </button>
         </form>
       </div>
     );
@@ -72,40 +141,30 @@ export default function StaffPage() {
     <div className="max-w-4xl mx-auto p-6 space-y-6">
       <div className="flex items-center justify-between border-b pb-3">
         <h1 className="text-lg font-bold text-gray-900">Staff Portal — {cafeId}</h1>
-        <button onClick={() => { window.localStorage.removeItem(STAFF_TOKEN_KEY); setToken(null); }} className="text-xs text-red-600 font-semibold">Logout</button>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={() => loadData(token)} disabled={loading} className="text-xs text-indigo-600 font-medium disabled:opacity-50">
+            {loading ? "Refreshing..." : "Refresh"}
+          </button>
+          <button type="button" onClick={() => { window.localStorage.removeItem(STAFF_TOKEN_KEY); window.localStorage.removeItem(STAFF_CAFE_KEY); setToken(null); }} className="text-xs text-red-600 font-semibold">
+            Logout
+          </button>
+        </div>
       </div>
-      {error && <p className="text-xs text-red-600">{error}</p>}
-      <section className="space-y-2">
-        <h2 className="text-sm font-semibold">Orders ({orders.length})</h2>
-        {orders.map((o) => (
-          <div key={o.order_id} className="p-3 border rounded-lg flex items-center justify-between text-xs">
-            <span>#{o.order_id} ({o.order_type}) — ₹{o.total} — <b>{o.status}</b></span>
-            <div className="flex gap-1.5">
-              {["preparing", "ready", "completed"].map((s) => (
-                <button key={s} onClick={() => staffUpdateOrderStatus(token, o.order_id, s).then(() => loadData(token))} className="px-2 py-1 border rounded hover:bg-gray-100">{s}</button>
-              ))}
-            </div>
-          </div>
-        ))}
-      </section>
-      <section className="space-y-2">
-        <h2 className="text-sm font-semibold">Needs Review ({reviewItems.length})</h2>
-        {reviewItems.map((it) => (
-          <div key={it.id} className="p-3 border rounded-lg flex items-center justify-between text-xs gap-2">
-            <span><b>{it.name}</b> — {it.diet_label} ({it.diet_reason})</span>
-            <button onClick={() => staffReviewItem(token, it.id, { diet_label: it.diet_label, needs_review: false }).then(() => loadData(token))} className="px-2 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">Approve</button>
-          </div>
-        ))}
-      </section>
-      <section className="space-y-2">
-        <h2 className="text-sm font-semibold">Menu Availability ({menu.length})</h2>
-        {menu.map((it) => (
-          <div key={it.id} className="p-2 border rounded flex items-center justify-between text-xs">
-            <span>{it.name} — ₹{it.price}</span>
-            <button onClick={() => staffToggleAvailability(token, it.id, !it.is_available).then(() => loadData(token))} className={`px-2 py-1 rounded border ${it.is_available ? "bg-green-50 text-green-700" : "bg-gray-100 text-gray-500"}`}>{it.is_available ? "Available" : "Unavailable"}</button>
-          </div>
-        ))}
-      </section>
+
+      {error && (
+        <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+          {error}
+        </div>
+      )}
+
+      <StaffOrdersSection orders={orders} updatingOrderId={updatingOrderId} onUpdateStatus={handleUpdateStatus} />
+      <StaffMenuSection
+        reviewItems={reviewItems}
+        menu={menu}
+        busyItemId={busyItemId}
+        onApproveReview={handleApproveReview}
+        onToggleAvailability={handleToggleAvailability}
+      />
     </div>
   );
 }
