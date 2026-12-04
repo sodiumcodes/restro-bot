@@ -111,5 +111,3 @@ tmp/
 
 frontend/.next
 frontend/node_modules
-
-data/*
