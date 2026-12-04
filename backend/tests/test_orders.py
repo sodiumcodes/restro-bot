@@ -25,7 +25,7 @@ def _mock_db(item=None, order_exists=False, session_exists=True, cart=None, exis
         if "sessions" in s: return uuid4() if session_exists else None
         return None
     db.scalar.side_effect = _scalar
-    db.get.side_effect = lambda model, id_: session_obj if model is ChatSession and session_exists else (item if model is MenuItem and item and item.id == id_ else (cart if model is Cart else None))
+    db.get.side_effect = lambda model, id_, **_: session_obj if model is ChatSession and session_exists else (item if model is MenuItem and item and item.id == id_ else (cart if model is Cart else None))
     db.scalars.return_value.all.return_value = [item] if item else []
     def _add(obj):
         if hasattr(obj, "id") and not obj.id: obj.id = 101

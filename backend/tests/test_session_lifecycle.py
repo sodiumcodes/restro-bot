@@ -60,7 +60,7 @@ def test_order_creates_access_token_and_completes_session():
     sid = uuid4()
     session = ChatSession(id=sid, status="active", active_order_id=None, last_active=datetime.now(timezone.utc))
     db.execute.return_value.scalar_one_or_none.return_value = session
-    db.get.side_effect = lambda model, id_: session if model is ChatSession else (
+    db.get.side_effect = lambda model, id_, **_: session if model is ChatSession else (
         Cart(session_id=sid, state={"lines": [{"item_id": 1, "quantity": 1}]}, version=1) if model is Cart else None
     )
     db.scalar.return_value = None  # No existing idempotency

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database.models import Cafe, Cart, ChatSession, MenuItem, Order, OrderIdempotency, OrderItem
@@ -81,32 +82,71 @@ def _format_order(order: Order, server_time: datetime | None = None) -> OrderRes
     )
 
 
+def _lock_session(db: Session, session_id: UUID) -> ChatSession | None:
+    # Row lock held until commit/rollback, so confirms for one session run one at a time.
+    stmt = (
+        select(ChatSession)
+        .where(ChatSession.id == session_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def _replay_order(db: Session, session_id: UUID, idempotency_key: str, req_hash: str) -> OrderResponse | None:
+    """Return the order already placed under this key, or None if the key is unused."""
+    record = db.scalar(select(OrderIdempotency).where(
+        OrderIdempotency.session_id == session_id,
+        OrderIdempotency.idempotency_key == idempotency_key
+    ))
+    if not record:
+        return None
+    if record.request_hash != req_hash:
+        raise IdempotencyConflictError("Idempotency key reused with different request payload.")
+    return _format_order(record.order)
+
+
 def create_order(db: Session, session_id: UUID, order_type: str, cart_version: int,
                  table_number: str | None, contact: str | None, idempotency_key: str) -> OrderResponse:
-    
-    # 1. Validate session existence
-    chat_session = session_service.get_chat_session(db, session_id)
+    """Place an order from the session's cart in a single locked transaction."""
+    req_hash = _hash_request({
+        "session_id": str(session_id),
+        "order_type": order_type,
+        "table": table_number,
+        "contact": contact
+    })
+
+    try:
+        return _create_order_locked(
+            db, session_id, order_type, cart_version, table_number, contact, idempotency_key, req_hash
+        )
+    except IntegrityError:
+        # The unique key is the last line of defence: hand back the winner's order.
+        db.rollback()
+        replay = _replay_order(db, session_id, idempotency_key, req_hash)
+        if replay is None:
+            raise
+        return replay
+    except Exception:
+        # Release row locks as soon as a confirm is rejected.
+        db.rollback()
+        raise
+
+
+def _create_order_locked(db: Session, session_id: UUID, order_type: str, cart_version: int,
+                         table_number: str | None, contact: str | None, idempotency_key: str,
+                         req_hash: str) -> OrderResponse:
+    # Nothing here may commit before the final commit, or the locks are released early.
+
+    # 1. Lock the session and validate it exists
+    chat_session = _lock_session(db, session_id)
     if not chat_session:
         raise OrderSessionNotFoundError(f"Session {session_id} not found.")
 
-    req_data = {
-                "session_id": str(session_id), 
-                "order_type": order_type, 
-                "table": table_number, 
-                "contact": contact
-            }
-    req_hash = _hash_request(req_data)
-
     # 2. Check idempotency record (must allow retries even if session completed)
-    existing_rec = db.scalar(select(OrderIdempotency).where(
-        OrderIdempotency.session_id == session_id, 
-        OrderIdempotency.idempotency_key == idempotency_key
-    ))
-    if existing_rec:
-        if existing_rec.request_hash == req_hash: 
-            return _format_order(existing_rec.order)
-
-        raise IdempotencyConflictError("Idempotency key reused with different request payload.")
+    replay = _replay_order(db, session_id, idempotency_key, req_hash)
+    if replay is not None:
+        return replay
 
     # 3. Check session lifecycle status (completed, closed, expired)
     try:
@@ -117,7 +157,7 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
         raise OrderSessionClosedError(str(e))
 
     # 4. Validate cart lines and concurrency version
-    cart = db.get(Cart, session_id)
+    cart = db.get(Cart, session_id, with_for_update=True, populate_existing=True)
     lines_data = cart.state.get("lines", []) if cart else []
 
     if not lines_data: 
