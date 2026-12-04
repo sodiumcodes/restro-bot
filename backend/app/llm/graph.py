@@ -25,7 +25,7 @@ from app.llm.nodes.user_input_node import (
     ask_clarification,
     ask_allergens,
 )
-from app.llm.nodes.dish_info_node import answer_dish_question
+from app.llm.nodes.dish_info_node import answer_from_data
 from app.llm.routes import route_after_user_input
 
 
@@ -67,7 +67,7 @@ def build_graph(
     graph.add_node("clarification", ask_clarification)
     graph.add_node("ask_allergens", ask_allergens)
     graph.add_node("retrieval", retrieval_node)
-    graph.add_node("dish_info", answer_dish_question)
+    graph.add_node("dish_info", answer_from_data)
     graph.add_node("response", response_node)
 
     # Define the entry point.

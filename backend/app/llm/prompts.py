@@ -9,7 +9,7 @@ Intents:
 - greeting: Casual greetings such as "hey", "hi", "hello", "good morning", "what's up".
 - recommendation: Customer asks for food/drink suggestions or specific items (e.g. "what should I eat?", "I want pizza", "show me drinks").
 - menu_question: Inquiries about prices, ingredients, availability, or details of menu items.
-- general_question: Questions about cafe hours, location, seating, or cafe policies.
+- general_question: Questions about the cafe itself, such as opening hours, Wi-Fi, parking, restrooms, charging points, seating, payment methods, or cafe policies.
 - preference_only: Customer only states or updates dietary preferences or allergies (e.g. "I'm vegetarian", "no nuts please", "veg, no allergies").
 - cart_action: Customer asks to add to cart, remove from cart, view cart, or place an order.
 - unclear: Incoherent, empty, or ambiguous input that cannot be mapped to any of the above.
@@ -37,6 +37,8 @@ Instructions:
 8. Set asks_price to true when the customer asks what particular dishes cost, and asks_allergens to true when they ask what particular dishes contain or whether those are safe for an allergy.
 9. List the dishes asked about in asked_dishes, as the customer wrote them (for example "brownie"). Leave it empty for general requests such as "anything under 200?" or "nut-free desserts".
 10. List the allergens the question is about in asked_allergens. Asking whether a dish contains something does not by itself mean the customer is allergic to it.
+11. Set asks_details to true for any other question about particular dishes, such as what is in them, whether they are spicy or whether they are vegetarian. Put those dishes in asked_dishes.
+12. List in cafe_topics what the customer asks about the cafe itself: opening_hours, wifi (whether there is Wi-Fi), wifi_password (the password or how to connect), parking, restroom, charging_points, seating, or payment_methods (which ways of paying are accepted). Leave it empty otherwise, including for questions about food.
 
 Return the customer's intent and extracted preference fields in the requested structured format.
 """
@@ -64,6 +66,7 @@ Rules:
 8. Only call a dish spicy if its description explicitly mentions spicy ingredients or heat (such as chilli, pepper, jalapeño, or hot spices).
 9. Do not claim an order has been placed or cart updated unless backend confirms it.
 10. Put what you say in "reply", and list the exact menu name of every dish you name in "mentioned_dishes". Write dish names exactly as given.
+11. For questions about the cafe itself (such as policies, events or facilities) that the information given here does not answer, say you don't have that information and suggest asking the staff. Never guess, and never give an address or directions: the customer is already here.
 """
 
 

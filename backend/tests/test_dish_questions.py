@@ -8,9 +8,13 @@ from app.llm.graph import build_graph
 from app.llm.models import ChatReply, UserInputAnalysis
 
 MENU = [
-    {"name": "Walnut Brownie", "price": "150.00", "allergens": ["tree nuts", "egg"], "is_available": True},
+    {"name": "Walnut Brownie", "price": "150.00", "allergens": ["tree nuts", "egg"], "is_available": True,
+     "description": "Warm chocolate brownie with walnuts", "category": "Dessert", "diet_label": "egg",
+     "inferred_fields": ["diet_label"]},
     {"name": "Choco Brownie", "price": "129.50", "allergens": None, "is_available": True},
-    {"name": "Masala Dosa", "price": "90.00", "allergens": None, "is_available": True},
+    {"name": "Masala Dosa", "price": "90.00", "allergens": None, "is_available": True,
+     "description": "Crisp dosa with spiced potato.", "category": "Tiffin", "diet_label": "unclear",
+     "inferred_fields": []},
     {"name": "Cold Coffee", "price": "120.00", "allergens": ["milk"], "is_available": False},
 ]
 
@@ -43,7 +47,8 @@ class _Bot:
     def ask(self, query, **analysis):
         self.llm.analysis = UserInputAnalysis(**{"intent": "menu_question", **analysis})
         return self.graph.invoke(
-            {"user_query": query, "messages": [HumanMessage(content=query)], "cafe_menu": MENU, "retrieved_items": []},
+            {"user_query": query, "messages": [HumanMessage(content=query)], "cafe_menu": MENU, "retrieved_items": [],
+             "cafe_name": "Juniper"},
             config={"configurable": {"thread_id": "t"}},
         )["response"]
 
@@ -105,4 +110,37 @@ def test_questions_without_a_named_dish_use_the_normal_flow():
     bot.ask("how much is the walnut brownie?", asks_price=True, asked_dishes=["walnut brownie"])
     # The previous question must not carry over to this turn.
     assert bot.ask("what desserts do you have?", intent="recommendation") == "Happy to help!"
+    assert bot.retrievals == 1
+
+
+def test_dish_details_come_from_its_menu_fields():
+    bot = _Bot()
+    # A declared nut allergy must not stop the bot answering about a dish with nuts.
+    bot.ask("I am allergic to nuts", intent="preference_only", allergy_status="has_allergies", allergens=["nuts"])
+    reply = bot.ask("what is in the walnut brownie?", asks_details=True, asked_dishes=["walnut brownie"])
+    assert "Warm chocolate brownie with walnuts." in reply and "Dessert" in reply
+    assert "contains egg" in reply and "based on the menu description" in reply
+    assert "tree nuts, egg" in reply and "includes nuts" in reply and "confirm" in reply
+
+
+def test_unconfirmed_diet_and_blank_allergens_are_referred_to_staff():
+    reply = _Bot().ask("is the masala dosa veg?", asks_details=True, asked_dishes=["masala dosa"])
+    assert "doesn't confirm whether it's veg" in reply
+    assert "doesn't specify allergens" in reply
+
+
+def test_an_ambiguous_detail_question_asks_which_dish():
+    reply = _Bot().ask("tell me about the brownie", asks_details=True, asked_dishes=["brownie"])
+    assert "Walnut Brownie" in reply and "Choco Brownie" in reply and "Which" in reply
+    assert "Warm chocolate" not in reply
+
+
+def test_unavailable_dish_gets_no_details():
+    reply = _Bot().ask("what is in cold coffee?", asks_details=True, asked_dishes=["cold coffee"])
+    assert reply == "Sorry, Cold Coffee is currently unavailable."
+
+
+def test_a_detail_question_about_nothing_on_the_menu_uses_the_normal_flow():
+    bot = _Bot()
+    assert bot.ask("tell me about your specials", asks_details=True, asked_dishes=["specials"]) == "Happy to help!"
     assert bot.retrievals == 1

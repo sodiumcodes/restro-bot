@@ -7,7 +7,7 @@ Combines:
 """
 
 import re
-from sqlalchemy import cast, func, or_, select
+from sqlalchemy import cast, func, or_, select, text
 from pgvector.sqlalchemy import HALFVEC
 from app.core.config import settings
 from app.database.connection import SessionLocal
@@ -148,6 +148,35 @@ def has_allergen_conflict(
     )
 
 
+def allowed_diet_labels(dietary_preference: str | None) -> set[str] | None:
+    """Stored diet labels allowed for a preference, or None when nothing is filtered."""
+
+    # Normalize the dietary preference.
+    pref = (
+        dietary_preference or "no-preference"
+    ).strip().casefold()
+
+    if pref in ("no-preference", ""):
+        return None
+
+    # Define which stored diet labels are allowed
+    # for each customer dietary preference.
+    allowed_map = {
+        "veg": {"veg"},
+        "egg": {"veg", "egg"},
+        "non-veg": {"veg", "non_veg", "egg"},
+        "non_veg": {"veg", "non_veg", "egg"},
+    }
+
+    # Reject unsupported dietary preferences.
+    if pref not in allowed_map:
+        raise ValueError(
+            f"Unsupported dietary preference: {dietary_preference}"
+        )
+
+    return allowed_map[pref]
+
+
 def filter_by_diet_label(
     items: list[dict],
     dietary_preference: str | None
@@ -165,31 +194,11 @@ def filter_by_diet_label(
     whenever a specific dietary preference is selected.
     """
 
-    # Normalize the dietary preference.
-    pref = (
-        dietary_preference or "no-preference"
-    ).strip().casefold()
+    allowed = allowed_diet_labels(dietary_preference)
 
     # No preference means all retrieved items are allowed.
-    if pref in ("no-preference", ""):
+    if allowed is None:
         return items
-
-    # Define which stored diet labels are allowed
-    # for each customer dietary preference.
-    allowed_map = {
-        "veg": {"veg"},
-        "egg": {"veg", "egg"},
-        "non-veg": {"veg", "non_veg", "egg"},
-        "non_veg": {"veg", "non_veg", "egg"},
-    }
-
-    # Reject unsupported dietary preferences.
-    if pref not in allowed_map:
-        raise ValueError(
-            f"Unsupported dietary preference: {dietary_preference}"
-        )
-
-    allowed = allowed_map[pref]
 
     # Retain only items whose diet labels are allowed.
     return [
@@ -319,6 +328,12 @@ class MenuRetriever:
             allergens=allergens
         )
 
+        # Diet is filtered in SQL: filtering after the nearest rows are picked
+        # can leave nothing even though matching dishes exist.
+        diet_labels = allowed_diet_labels(dietary_preference)
+        if diet_labels is not None:
+            filters.append(MenuItem.diet_label.in_(diet_labels))
+
         # Cast stored embeddings to half-precision vectors.
         # This allows cosine distance calculation using HALFVEC.
         half_embedding = cast(
@@ -361,6 +376,9 @@ class MenuRetriever:
 
         # Execute the SQL query inside a database session.
         with SessionLocal() as db:
+            # The HNSW index applies WHERE filters after picking its nearest rows. Iterative
+            # scan (pgvector 0.8+) keeps searching until enough rows pass the filters.
+            db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
             results = db.execute(stmt).all()
 
         # Normalize customer allergens for the Python-level

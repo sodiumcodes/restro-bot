@@ -1,10 +1,11 @@
-"""Answers price and allergen questions about named dishes straight from menu data."""
+"""Answers questions about named dishes and the cafe straight from stored data."""
 import re
 from decimal import Decimal
 from typing import Any
 
 from langchain_core.messages import AIMessage
 
+from app.llm.nodes.cafe_info import cafe_answers
 from app.llm.retrieval import has_allergen_conflict, normalize_allergens
 from app.llm.state import AgentState
 
@@ -59,41 +60,87 @@ def _allergen_answer(item: dict, concerns: list[str]) -> str:
     return answer
 
 
-def answer_dish_question(state: AgentState) -> dict[str, Any]:
+def _diet_answer(item: dict) -> str:
+    kinds = {"veg": "is vegetarian", "non_veg": "is non-vegetarian", "egg": "contains egg"}
+    kind = kinds.get(item.get("diet_label"))
+    if not kind:
+        return "The menu doesn't confirm whether it's veg or non-veg, so please check with our staff."
+    source = " (based on the menu description)" if "diet_label" in (item.get("inferred_fields") or []) else ""
+    return f"It {kind}{source}."
+
+
+def _detail_answer(item: dict, concerns: list[str]) -> str:
+    # Spice and ingredients are only ever what the description itself says.
+    description = (item.get("description") or "").strip().rstrip(".")
+    parts = [f"{item['name']}: {description}." if description else f"{item['name']} has no description on the menu."]
+    if item.get("category"):
+        parts.append(f"It's listed under {item['category']}.")
+    parts.append(_diet_answer(item))
+    allergens = _allergen_answer(item, concerns)
+    if "staff" not in allergens:
+        allergens += " Please confirm allergens with our staff before ordering."
+    parts.append(allergens)
+    return " ".join(parts)
+
+
+def _either(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def _dish_answer(state: AgentState) -> str:
     menu = state.get("cafe_menu", []) or []
     dishes = find_asked_dishes(state.get("asked_dishes") or [], state.get("user_query", ""), menu)
     available = [d for d in dishes if d["is_available"]]
 
     if not dishes:
-        response = "I couldn't find that dish on our menu. Could you give me its name as the menu has it, or ask our staff?"
-    elif not available:
-        response = f"Sorry, {dishes[0]['name']} is currently unavailable."
-    else:
-        concerns = list(dict.fromkeys(
-            a.strip().casefold()
-            for a in [*(state.get("asked_allergens") or []), *(state.get("allergens") or [])]
-            if a.strip() and a.strip().casefold() != "none"
-        ))
-        parts = []
-        for dish in available[:MAX_DISHES]:
-            if state.get("asks_price"):
-                parts.append(f"{dish['name']} is {_format_price(dish['price'])}.")
-            if state.get("asks_allergens"):
-                parts.append(_allergen_answer(dish, concerns))
-        if len(available) > MAX_DISHES:
-            parts.append("There are more matches, so tell me which one you mean.")
-        # Unavailable dishes are not shown when there is something else to answer.
-        if len(available) < len(dishes):
-            parts.append("One of the dishes you asked about isn't available today.")
-        response = " ".join(parts)
+        return "I couldn't find that dish on our menu. Could you give me its name as the menu has it, or ask our staff?"
+    if not available:
+        return f"Sorry, {dishes[0]['name']} is currently unavailable."
 
+    concerns = list(dict.fromkeys(
+        a.strip().casefold()
+        for a in [*(state.get("asked_allergens") or []), *(state.get("allergens") or [])]
+        if a.strip() and a.strip().casefold() != "none"
+    ))
+    details = state.get("asks_details")
+    one_dish = len(available) == 1
+    parts = []
+    for dish in available[:MAX_DISHES]:
+        if state.get("asks_price"):
+            parts.append(f"{dish['name']} is {_format_price(dish['price'])}.")
+        if details and one_dish:
+            parts.append(_detail_answer(dish, concerns))
+        elif state.get("asks_allergens"):
+            parts.append(_allergen_answer(dish, concerns))
+    if details and not one_dish:
+        names = _either([d["name"] for d in available[:MAX_DISHES]])
+        parts.append(f"Which one would you like to hear about: {names}?")
+    if len(available) > MAX_DISHES:
+        parts.append("There are more matches, so tell me which one you mean.")
+    # Unavailable dishes are not shown when there is something else to answer.
+    if len(available) < len(dishes):
+        parts.append("One of the dishes you asked about isn't available today.")
+    return " ".join(parts)
+
+
+def answer_from_data(state: AgentState) -> dict[str, Any]:
+    parts = [_dish_answer(state)] if is_dish_question(state) else []
+    parts += cafe_answers(state.get("cafe_topics") or [], state.get("cafe_info") or {})
+    response = " ".join(parts)
     return {"response": response, "messages": [AIMessage(content=response)]}
 
 
+def needs_data_answer(state: AgentState) -> bool:
+    return bool(state.get("cafe_topics")) or is_dish_question(state)
+
+
 def is_dish_question(state: AgentState) -> bool:
-    """True for a price or allergen question that points at particular dishes."""
-    if not (state.get("asks_price") or state.get("asks_allergens")):
+    """True for a price, allergen or detail question that points at particular dishes."""
+    asked = state.get("asked_dishes") or []
+    facts = state.get("asks_price") or state.get("asks_allergens")
+    if not (facts or state.get("asks_details")):
         return False
-    return bool(state.get("asked_dishes")) or bool(
-        find_asked_dishes([], state.get("user_query", ""), state.get("cafe_menu", []) or [])
-    )
+    if facts and asked:
+        return True
+    # A detail question that matches nothing is probably general, so it goes to recommendations.
+    return bool(find_asked_dishes(asked, state.get("user_query", ""), state.get("cafe_menu", []) or []))

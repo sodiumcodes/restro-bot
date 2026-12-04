@@ -107,6 +107,8 @@ def build_user_input_node(llm):
             "intent": result.intent,
             "asks_price": result.asks_price,
             "asks_allergens": result.asks_allergens,
+            "asks_details": result.asks_details,
+            "cafe_topics": result.cafe_topics,
             "asked_dishes": result.asked_dishes,
             "asked_allergens": result.asked_allergens,
             "dietary_preference": dietary,

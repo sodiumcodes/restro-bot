@@ -111,3 +111,13 @@ tmp/
 
 frontend/.next
 frontend/node_modules
+
+# ==============================
+# Data
+# ==============================
+
+data/cafe001_juniper_and_grain_cafe.xlsx
+data/cafe002_filter_and_flame.xlsx
+data/cafe003_the_tandoor_table.xlsx
+data/cafe005_cocoa_and_crumb.xlsx
+data/cafe004_wok_and_whisk.xlsx

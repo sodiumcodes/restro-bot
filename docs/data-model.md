@@ -6,6 +6,8 @@ Each `.xlsx` in `data/` contains `Cafe`, `Menu`, and `Column Guide` (ignored):
 
 **`Cafe` sheet:** `cafe_id`, `cafe_name`, `tagline`, `cuisine`, `location` (1 row per file).
 
+Optional `Cafe` columns, stored together in `cafes.info`: `opening_hours`, `wifi` (`yes` / `no`), `parking`, `restroom`, `charging_points`, `seating`, `payment_methods`. A blank or absent column means "not listed". The Wi-Fi password is never stored. Re-ingesting replaces `cafes.info` with what the sheet says. `location` is stored but the bot does not state it.
+
 **`Menu` sheet:**
 
 | Column | Required | Notes |
@@ -37,6 +39,7 @@ CREATE TABLE cafes (
   tagline     TEXT,
   cuisine     TEXT,
   location    TEXT,
+  info        JSONB,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

@@ -1,6 +1,18 @@
 from typing import Literal
 from pydantic import BaseModel, Field
 
+CafeTopic = Literal[
+    "opening_hours",
+    "wifi",
+    "wifi_password",
+    "parking",
+    "restroom",
+    "charging_points",
+    "seating",
+    "payment_methods",
+]
+
+
 class ChatReply(BaseModel):
     """The bot's reply, with the dishes it names so they can be checked against the menu."""
 
@@ -33,5 +45,8 @@ class UserInputAnalysis(BaseModel):
     # Questions about particular dishes, answered from menu data.
     asks_price: bool = False
     asks_allergens: bool = False
+    asks_details: bool = False
     asked_dishes: list[str] = Field(default_factory=list)
     asked_allergens: list[str] = Field(default_factory=list)
+    # Questions about the cafe itself, answered from its stored details.
+    cafe_topics: list[CafeTopic] = Field(default_factory=list)

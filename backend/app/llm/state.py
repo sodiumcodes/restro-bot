@@ -59,6 +59,10 @@ class AgentState(TypedDict, total=False):
     # What the latest message asks about particular dishes
     asks_price: bool
     asks_allergens: bool
+    asks_details: bool
+    cafe_topics: list[str]
+    # The cafe's stored details, such as opening hours and Wi-Fi
+    cafe_info: dict
     asked_dishes: list[str]
     asked_allergens: list[str]
 
