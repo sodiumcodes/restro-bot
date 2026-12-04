@@ -6,6 +6,7 @@ from app.database.connection import SessionLocal
 from app.database.models import Cafe, MenuItem
 from app.llm.llm_router import get_llm
 from app.services.diet_inference import infer_diet_batch
+from app.services.embedding_sync import count_items_needing_embedding
 from app.services.menu_ingestion import parse_cafe_workbook
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
@@ -53,9 +54,6 @@ def ingest_file(path: Path, db, llm=None, dry_run: bool = False) -> dict:
             continue
 
         semantic_changed = item.content_hash != raw["content_hash"]
-        if semantic_changed and item.embedding is not None:
-            db.delete(item.embedding)
-
         changed = any(getattr(item, k) != v for k, v in raw.items())
         if semantic_changed:
             label, reason = diet_by_name.get(raw["name"], ("unclear", "Not specified"))
@@ -77,6 +75,7 @@ def ingest_file(path: Path, db, llm=None, dry_run: bool = False) -> dict:
             stats["unavailable"] += 1
 
     db.commit()
+    stats["needs_embedding"] = count_items_needing_embedding(db, cafe_data["cafe_id"])
     return stats
 
 
@@ -102,6 +101,8 @@ def ingest_directory(data_dir: Path = DATA_DIR, dry_run: bool = False, use_llm: 
                 summaries.append({"cafe_id": path.stem, "error": str(exc)})
     for s in summaries:
         print("Summary:", s)
+    if any(s.get("needs_embedding") for s in summaries):
+        print("Some dishes need embeddings. Run: python -m scripts.generate_embeddings")
     return summaries
 
 

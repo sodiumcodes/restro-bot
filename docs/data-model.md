@@ -145,7 +145,7 @@ CREATE TABLE llm_fallback_log (
 
 ## 4. Notes
 
-- **Re-embedding:** compare `content_hash` of (name, category, description, allergens). Changing `is_available`, `price`, `image_url`, or `diet_label` never triggers re-embedding.
+- **Re-embedding:** compare `content_hash` of (name, category, description, allergens). Changing `is_available`, `price`, `image_url`, or `diet_label` never triggers re-embedding. After a staff update (`updated_at` differs from `created_at`) a background task re-embeds the item if its embedding is missing or out of date; the old embedding stays until the new one is saved. Once the check succeeds, `created_at` is set equal to `updated_at`, so on `menu_items` it marks the last checked update rather than when the item was first added; a failed check leaves them different. Ingestion keeps old embeddings and reports how many items need `generate_embeddings`.
 - **Snapshots:** `order_items` stores name and price at order time, so later menu edits don't alter past orders.
 - **Totals:** `line_total = unit_price * quantity` and `total_amount = sum(line_total)`, computed in Python from DB prices.
 - **Cart concurrency:** every successful cart mutation increments `carts.version`. The API requires `expected_version` and performs a conditional update (`WHERE session_id = ... AND version = expected_version`) in a transaction. A zero-row update means the client is stale and receives `409` with the latest cart. This is optimistic concurrency control; no distributed lock is required for v1.

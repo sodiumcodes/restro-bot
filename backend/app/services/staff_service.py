@@ -229,12 +229,8 @@ def review_menu_item(
 
     if reembed_needed:
         # Store the new hash so future checks use the updated content.
+        # The old embedding stays until its replacement is saved, so the dish remains searchable.
         item.content_hash = new_hash
-
-        # Remove the old embedding because it represents outdated content.
-        # The embedding generation process must create its replacement.
-        if item.embedding:
-            db.delete(item.embedding)
 
     # Persist staff corrections and any embedding-related changes.
     db.commit()

@@ -129,3 +129,28 @@ def test_ingest_idempotent_missing_unavailable_and_same_name_two_cafes(tmp_path:
     cafe2, items2, _ = parse_cafe_workbook(c2_xlsx)
     assert cafe2["cafe_id"] == "CAFE002" and items2[0]["name"] == "Filter Coffee"
 
+
+def test_ingest_keeps_the_old_embedding_when_dish_text_changes(tmp_path: Path):
+    from scripts.ingest_menu import ingest_file
+    from app.database.models import Cafe
+    from app.database.models.menu import MenuEmbedding
+
+    xlsx = tmp_path / "c1.xlsx"
+    _write_xlsx(
+        xlsx,
+        [{"cafe_id": "CAFE001", "cafe_name": "Juniper", "tagline": "", "cuisine": "", "location": ""}],
+        [{"cafe_id": "CAFE001", "cafe_name": "Juniper", "name": "Filter Coffee", "description": "New roast", "price": 90, "category": "Drinks", "allergens": "Milk", "is_available": True, "url": ""}],
+    )
+    coffee = MenuItem(cafe_id="CAFE001", name="Filter Coffee", description="Hot coffee", price=Decimal("90"),
+                      category="Drinks", allergens=["milk"], is_available=True, content_hash="old")
+    coffee.embedding = MenuEmbedding(embedded_text="old", model="m", embedding=[0.1])
+    db = MagicMock()
+    db.get.return_value = Cafe(cafe_id="CAFE001", name="Juniper")
+    db.scalars.return_value.all.return_value = [coffee]
+    db.execute.return_value.all.return_value = [(coffee, coffee.embedding)]
+
+    stats = ingest_file(xlsx, db, llm=None, dry_run=False)
+
+    # Deleting it would hide the dish from search until embeddings are regenerated.
+    db.delete.assert_not_called()
+    assert stats["needs_embedding"] == 1

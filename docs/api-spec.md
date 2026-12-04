@@ -139,7 +139,7 @@ List orders (newest first), with items, special requests, order type, table or c
 `{ "status": "preparing" }` where status is one of `placed | preparing | ready | completed`.
 
 ### `PATCH /api/v1/staff/menu/{item_id}/availability`
-`{ "is_available": false }`. Does not trigger re-embedding.
+`{ "is_available": false }`. Availability is not part of the embedded text, so this only creates an embedding if the dish's is missing or out of date.
 
 ### `GET /api/v1/staff/menu/review`
 Items with `needs_review = true` and their inferred fields.

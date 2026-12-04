@@ -1,5 +1,5 @@
 """Staff endpoints for JWT login, order tracking, availability, and review management."""
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from app.api.v1.router import staff_auth_router, staff_router as router
 from app.core.rate_limit import staff_login_limiter
@@ -14,7 +14,7 @@ from app.schemas.staff_schema import (
     StaffLoginRequest,
     StaffLoginResponse,
 )
-from app.services import staff_service
+from app.services import embedding_sync, staff_service
 
 
 def _handle_staff_error(e: Exception) -> None:
@@ -104,12 +104,15 @@ def get_items_for_review(
 def toggle_availability(
     item_id: int,
     payload: ItemAvailabilityUpdate,
+    background_tasks: BackgroundTasks,
     cafe_id: str = Depends(verify_staff_token),
     db: Session = Depends(get_db),
 ) -> MenuItemStaffResponse:
-    """Toggle availability without re-embedding."""
+    """Toggle availability; the dish is re-embedded only if its embedding is missing or outdated."""
     try:
-        return staff_service.toggle_item_availability(db, item_id, payload.is_available, cafe_id=cafe_id)
+        res = staff_service.toggle_item_availability(db, item_id, payload.is_available, cafe_id=cafe_id)
+        background_tasks.add_task(embedding_sync.sync_item_embedding, item_id)
+        return res
     except Exception as e:
         _handle_staff_error(e)
 
@@ -118,6 +121,7 @@ def toggle_availability(
 def review_menu_item(
     item_id: int,
     payload: MenuItemReviewUpdate,
+    background_tasks: BackgroundTasks,
     cafe_id: str = Depends(verify_staff_token),
     db: Session = Depends(get_db),
 ) -> MenuItemStaffResponse:
@@ -126,6 +130,7 @@ def review_menu_item(
         res, _ = staff_service.review_menu_item(
             db, item_id, payload.model_dump(exclude_unset=True), cafe_id=cafe_id
         )
+        background_tasks.add_task(embedding_sync.sync_item_embedding, item_id)
         return res
     except Exception as e:
         _handle_staff_error(e)
