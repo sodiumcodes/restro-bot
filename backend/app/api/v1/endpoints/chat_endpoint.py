@@ -43,6 +43,8 @@ from app.services.session_service import (
     get_chat_session,
     validate_session_active,
     update_session_activity,
+    load_preferences,
+    save_preferences,
     SessionNotFoundError,
     SessionExpiredError,
     SessionCompletedError,
@@ -50,6 +52,16 @@ from app.services.session_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def _save_preferences_after_failure(graph, config: dict, db: Session, session_id: UUID) -> None:
+    """Keep what the customer just told us even though the turn failed."""
+    try:
+        state = await graph.aget_state(config)
+        save_preferences(db, session_id, state.values)
+    except Exception:
+        # The original failure is the one to report.
+        logger.exception("Could not save preferences for session %s", session_id)
 
 @router.post(
     "",
@@ -150,6 +162,15 @@ async def chat(
             "cafe_name": cafe.name if cafe else "our cafe",
             "cafe_tagline": cafe.tagline if cafe else None,
             "cafe_cuisine": cafe.cuisine if cafe else None,
+            # Names and availability only: the graph checks replies against them.
+            "cafe_menu": [
+                {"name": item["name"], "is_available": item["is_available"]}
+                for item in (
+                    get_cafe_menu_summary(db=db, cafe_id=chat_session.cafe_id)
+                    if getattr(chat_session, "cafe_id", None)
+                    else []
+                )
+            ],
             # Clear per-turn suggestions and option chips so old ones don't repeat on later turns.
             "retrieved_items": [],
             "options": None,
@@ -164,6 +185,9 @@ async def chat(
                 "allergens_asked": DEFAULT_ALLERGENS_ASKED,
                 "preferences_complete": True,
             })
+
+        # The database wins over in-memory state, which a restart or another worker can leave behind.
+        graph_input.update(load_preferences(chat_session))
 
         # Reset per-turn override flag unless selected_options.allergens is explicitly sent.
         graph_input["allergens_overridden"] = False
@@ -186,10 +210,17 @@ async def chat(
                 graph_input["allergens_overridden"] = True
 
         # Step 8: Execute the asynchronous LangGraph workflow.
-        result = await graph.ainvoke(
-            graph_input,
-            config=config,
-        )
+        try:
+            result = await graph.ainvoke(
+                graph_input,
+                config=config,
+            )
+        except Exception:
+            await _save_preferences_after_failure(graph, config, db, session_id)
+            raise
+
+        # A failure here fails the turn: silently forgetting an allergy is not acceptable.
+        save_preferences(db, session_id, result)
 
         response_text = result.get("response")
 
@@ -284,6 +315,7 @@ async def chat(
             and selectable_options is None
         ):
             await graph.aupdate_state(config, {"allergens_asked": True})
+            save_preferences(db, session_id, {**result, "allergens_asked": True})
             selectable_options = SelectableOptionGroup(
                 key="allergens",
                 type="multi_select",

@@ -53,6 +53,8 @@ flowchart TD
 
 **State (persisted per session):** `session_id`, `messages`, `intent`, `candidates`, `cart` (item_id, quantity, special_request), `order_type`, `table_number`, `contact`, `stage`.
 
+The graph checkpointer is in memory, so diet preference, allergy answers and the "already asked" flags are also saved to `sessions.preferences` after every turn and loaded from there on the next one. The saved values take priority over memory. Chat history is restored from `chat_messages`.
+
 The Confirm step exits the graph: the frontend calls the order endpoint, which re-validates the cart against the database and writes the order. UI quantity/special-request changes use `PATCH /api/v1/cart/{session_id}` directly; they do not need an LLM round trip.
 
 ## 4. Retrieval

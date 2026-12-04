@@ -1,6 +1,14 @@
 from typing import Literal
 from pydantic import BaseModel, Field
 
+class ChatReply(BaseModel):
+    """The bot's reply, with the dishes it names so they can be checked against the menu."""
+
+    reply: str = Field(min_length=1, description="What to say to the customer.")
+    mentioned_dishes: list[str] = Field(
+        default_factory=list, description="Exact menu name of every dish named in the reply."
+    )
+
 class UserInputAnalysis(BaseModel):
     """Structured interpretation of the customer's latest message."""
 

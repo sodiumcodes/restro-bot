@@ -12,7 +12,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -57,6 +57,12 @@ class ChatSession(Base):
     active_order_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("orders.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Diet and allergy answers, kept here so they survive a server restart.
+    preferences: Mapped[dict | None] = mapped_column(
+        JSONB(none_as_null=True),
         nullable=True,
     )
 

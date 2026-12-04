@@ -10,7 +10,7 @@ Responsibilities:
 import logging
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session as DBSession
 from app.core.config import settings
 from app.database.models.cafe import Cafe
@@ -18,6 +18,16 @@ from app.database.models.session import ChatSession
 
 
 logger = logging.getLogger(__name__)
+
+# Conversation state that must outlive the in-memory checkpointer.
+PREFERENCE_KEYS = (
+    "dietary_preference",
+    "allergy_status",
+    "allergens",
+    "allergens_confirmed",
+    "dietary_asked",
+    "allergens_asked",
+)
 
 class InvalidCafeError(Exception):
     """Raised when a session is requested for an unknown cafe_id."""
@@ -173,6 +183,34 @@ def validate_session_active(
             db.rollback()
 
     return chat_session
+
+
+def pick_preferences(state: dict) -> dict:
+    """Return only the preference entries of a conversation state."""
+    return {key: state[key] for key in PREFERENCE_KEYS if key in state}
+
+
+def load_preferences(chat_session: ChatSession) -> dict:
+    """Saved preferences of a session, or an empty dict if none were saved."""
+    saved = getattr(chat_session, "preferences", None)
+    return pick_preferences(saved) if isinstance(saved, dict) else {}
+
+
+def save_preferences(db: DBSession, session_id: UUID, state: dict) -> None:
+    """Persist the preferences held in the conversation state."""
+    preferences = pick_preferences(state)
+    if not preferences:
+        return
+    try:
+        db.execute(
+            update(ChatSession)
+            .where(ChatSession.id == session_id)
+            .values(preferences=preferences)
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def close_chat_session(

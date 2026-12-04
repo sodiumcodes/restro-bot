@@ -10,6 +10,7 @@ def cleanup_retention(db: Session, days: int | None = None, dry_run: bool = Fals
     """
     Purge chat messages, carts, LLM fallback logs, and non-order sessions older than retention period.
     Anonymizes contact details on past orders without deleting financial order records.
+    Clears saved diet and allergy preferences of idle sessions.
     """
     retention_days = days if days is not None else settings.RETENTION_DAYS
     cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
@@ -38,12 +39,19 @@ def cleanup_retention(db: Session, days: int | None = None, dry_run: bool = Fals
     order_stmt = select(Order.id).where(Order.created_at < cutoff, Order.contact.is_not(None))
     order_ids = list(db.scalars(order_stmt).all())
 
+    # 6. Allergy answers are sensitive and sessions with orders are never deleted
+    pref_stmt = select(ChatSession.id).where(
+        ChatSession.last_active < cutoff, ChatSession.preferences.is_not(None)
+    )
+    pref_ids = list(db.scalars(pref_stmt).all())
+
     counts = {
         "chat_messages": len(msg_ids),
         "llm_logs": len(log_ids),
         "carts": len(cart_ids),
         "sessions": len(session_ids),
         "orders_anonymized": len(order_ids),
+        "preferences_cleared": len(pref_ids),
     }
 
     if dry_run:
@@ -52,6 +60,8 @@ def cleanup_retention(db: Session, days: int | None = None, dry_run: bool = Fals
     # Execute mutations in single transaction
     if msg_ids:
         db.execute(delete(ChatMessage).where(ChatMessage.id.in_(msg_ids)))
+    if pref_ids:
+        db.execute(update(ChatSession).where(ChatSession.id.in_(pref_ids)).values(preferences=None))
     if log_ids:
         db.execute(delete(LLMFallbackLog).where(LLMFallbackLog.id.in_(log_ids)))
     if cart_ids:

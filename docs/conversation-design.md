@@ -49,7 +49,7 @@ Friendly, brief, and helpful, like a good waiter. English only. No long paragrap
 - Empty or spam input rejected.
 
 ### Output (before the reply)
-- Extract every dish name and price in the reply and validate against the DB; on mismatch, regenerate once and otherwise fall back to a safe templated reply built from DB data.
+- The model returns the reply together with the dishes it names. A reply is rejected if it names a dish that was not retrieved and available for this cafe (the text is also scanned for other menu names), states any price (repeating the customer's own budget is allowed), or claims a dish is free of an allergen or safe. A rejected reply is regenerated once, then replaced by a short reply built from DB data. A dish the model invents and does not list cannot be detected with certainty.
 - Block medical advice and allergy guarantees.
 - Block system-prompt leakage.
 - Keep replies on topic and within length.

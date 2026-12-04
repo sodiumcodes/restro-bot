@@ -79,6 +79,7 @@ CREATE INDEX ON menu_embeddings USING hnsw (embedding vector_cosine_ops);
 
 CREATE TABLE sessions (
   id           UUID PRIMARY KEY,
+  preferences  JSONB,                          -- saved diet and allergy answers
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_active  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -150,6 +151,6 @@ CREATE TABLE llm_fallback_log (
 - **Totals:** `line_total = unit_price * quantity` and `total_amount = sum(line_total)`, computed in Python from DB prices.
 - **Cart concurrency:** every successful cart mutation increments `carts.version`. The API requires `expected_version` and performs a conditional update (`WHERE session_id = ... AND version = expected_version`) in a transaction. A zero-row update means the client is stale and receives `409` with the latest cart. This is optimistic concurrency control; no distributed lock is required for v1.
 - **Order idempotency:** the unique `(session_id, idempotency_key)` constraint prevents duplicate successful orders. Store a hash of the normalized request and the original response; same key + same request returns the original result, while same key + different request returns `409`. Insert the order, order items, and idempotency record in one transaction.
-- **Retention:** default to 30 days for chat messages and customer contact details. A scheduled cleanup job deletes expired `chat_messages` and clears/anonymizes `orders.contact` after 30 days; retain non-identifying order/item records for cafe operations. Make the duration configurable and document any exception before launch.
+- **Retention:** default to 30 days for chat messages and customer contact details. A scheduled cleanup job deletes expired `chat_messages` and clears/anonymizes `orders.contact` after 30 days; retain non-identifying order/item records for cafe operations. `sessions.preferences` (allergy and diet answers) is cleared once a session has been idle for the same period. Make the duration configurable and document any exception before launch.
 - **Embedding dimension:** changing embedding models requires altering the vector column and re-embedding everything.
 - **HNSW:** the index is an implementation choice, not a requirement. Benchmark query latency and result quality against exact vector search using a representative menu before launch; for a few hundred items, exact search may be adequate.

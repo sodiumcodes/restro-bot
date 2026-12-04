@@ -20,6 +20,28 @@ ALLERGY_GUARANTEE_PATTERNS = [
     r"\b(guarantee|100%\s*safe|completely\s*allergy[-\s]*free|promise\s*no\s*allergen)\b",
 ]
 
+_ALLERGEN_WORDS = (
+    r"(?:allergens?|allergy|nuts?|tree[\s-]*nuts?|peanuts?|dairy|milk|lactose|gluten|wheat|eggs?|soya?|"
+    r"sesame|shellfish|fish|celery|corn|mustard|oats?)"
+)
+
+# Claims about safety that menu data can never back up.
+ALLERGY_CLAIM_PATTERNS = ALLERGY_GUARANTEE_PATTERNS + [
+    rf"\b{_ALLERGEN_WORDS}[\s-]*(?:free|safe)\b",
+    rf"\bfree\s+(?:of|from)\s+(?:all\s+|any\s+)?{_ALLERGEN_WORDS}\b",
+    rf"\b(?:contains?|has|have|with)\s+no\s+{_ALLERGEN_WORDS}\b",
+    r"\ballerg(?:y|en)[\s-]*friendly\b",
+    r"\bsafe\s+(?:for\s+(?:you|your)|to\s+eat)\b",
+]
+
+_AMOUNT = r"(\d[\d,]*(?:\.\d+)?)"
+PRICE_PATTERNS = [
+    rf"(?:₹|\$|\brs\.?|\binr\b|\brupees?\b)\s*{_AMOUNT}",
+    rf"{_AMOUNT}\s*(?:₹|/-|rs\b|inr\b|rupees?\b|bucks\b)",
+    rf"\b(?:costs?|priced\s+at|price\s+is)\s+(?:just\s+|only\s+)?{_AMOUNT}",
+]
+_BUDGET_WORDS = r"(?:under|below|within|less\s+than|up\s*to|around|budget(?:\s+of)?)\s*"
+
 LEAKAGE_PATTERNS = [
     r"system\s*prompt",
     r"api[-_]?key",
@@ -47,6 +69,91 @@ def validate_input(message: str) -> tuple[bool, str | None]:
         if re.search(pattern, cleaned):
             return False, OFF_TOPIC_RESPONSE
     return True, None
+
+def _name_pattern(name: str) -> str:
+    # Also matches a simple plural, so "Brownies" counts as "Brownie".
+    return r"(?<!\w)" + re.escape(name) + r"(?:e?s)?(?!\w)"
+
+
+def _repeats_budget(text: str, match: re.Match, user_query: str) -> bool:
+    """True when the amount is the customer's own budget being said back to them."""
+    amount = match.group(1).replace(",", "")
+    asked = {n.replace(",", "") for n in re.findall(r"\d[\d,]*(?:\.\d+)?", user_query)}
+    before = text[:match.start(1)]
+    return amount in asked and re.search(_BUDGET_WORDS + r"(?:₹|\$|rs\.?|inr)?\s*$", before, re.IGNORECASE) is not None
+
+
+def find_reply_problem(
+    reply: str,
+    mentioned_dishes: list[str],
+    retrieved_items: list[dict],
+    cafe_menu: list[dict],
+    user_query: str,
+    cafe_name: str = "",
+) -> str | None:
+    """Describe why a generated reply cannot be sent, or return None if it passes."""
+    unavailable = {i["name"].strip().casefold() for i in cafe_menu if not i.get("is_available", True)}
+    allowed = {i["name"].strip().casefold() for i in retrieved_items} - unavailable
+    # A dish the customer asked about may be named in order to say it is off today.
+    asked_unavailable = {
+        name for name in unavailable if re.search(_name_pattern(name), user_query, re.IGNORECASE)
+    }
+
+    for dish in mentioned_dishes:
+        if dish.strip().casefold() not in allowed | asked_unavailable:
+            return f"'{dish}' is not one of the retrieved, available dishes."
+
+    # Dish and cafe names are blanked out so their words are not read as claims.
+    remaining = reply
+    if cafe_name:
+        remaining = re.sub(re.escape(cafe_name), " ", remaining, flags=re.IGNORECASE)
+    names = {i["name"].strip().casefold() for i in [*cafe_menu, *retrieved_items]} - {""}
+    for name in sorted(names, key=len, reverse=True):
+        remaining, found = re.subn(_name_pattern(name), " ", remaining, flags=re.IGNORECASE)
+        if found and name not in allowed | asked_unavailable:
+            return f"The reply names '{name}', which was not retrieved for this request."
+
+    for pattern in ALLERGY_CLAIM_PATTERNS:
+        for claim in re.finditer(pattern, remaining, flags=re.IGNORECASE):
+            return f"The reply makes an allergy safety claim ('{claim.group(0)}')."
+
+    for pattern in PRICE_PATTERNS:
+        for match in re.finditer(pattern, remaining, flags=re.IGNORECASE):
+            if not _repeats_budget(remaining, match, user_query):
+                return "The reply states a price. Do not mention prices."
+
+    for pattern in LEAKAGE_PATTERNS:
+        if re.search(pattern, remaining, flags=re.IGNORECASE):
+            return "The reply refers to internal instructions or keys."
+    return None
+
+
+def build_fallback_reply(
+    intent: str,
+    retrieved_items: list[dict],
+    cafe_menu: list[dict],
+    cafe_name: str,
+    has_allergies: bool,
+    ask_dietary: bool,
+) -> str:
+    """A short reply made only from database data, used when the model's reply is rejected."""
+    unavailable = {i["name"] for i in cafe_menu if not i.get("is_available", True)}
+    names = [i["name"] for i in retrieved_items if i["name"] not in unavailable][:3]
+
+    if names:
+        listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        reply = f"Have a look at {listed} — the cards have the details."
+    elif intent == "greeting":
+        reply = f"Hey, welcome to {cafe_name}! What are you in the mood for?"
+    else:
+        reply = "Sorry, I didn't quite get that one right. Tell me what you're in the mood for, or ask our staff."
+
+    if has_allergies:
+        reply += " Please check allergens with our staff before ordering."
+    if ask_dietary:
+        reply += " Are you after veg, non-veg or egg?"
+    return reply
+
 
 def validate_output(response: str, available_menu_items: list[dict] | None = None) -> str:
     """Validate assistant output before sending to customer. Replaces unsafe claims with safe text."""

@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any, Callable
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from app.core.constants import (
@@ -9,9 +10,45 @@ from app.core.constants import (
     DEFAULT_DIETARY_ASKED,
     DEFAULT_ALLERGENS_ASKED,
 )
-from app.llm.models import UserInputAnalysis
+from app.core.guardrails import build_fallback_reply, find_reply_problem, validate_output
+from app.llm.models import ChatReply, UserInputAnalysis
 from app.llm.state import AgentState
 from app.llm.prompts import USER_INPUT_PROMPT, build_response_system_prompt
+
+logger = logging.getLogger(__name__)
+
+# The first answer plus one retry.
+REPLY_ATTEMPTS = 2
+
+
+def _checked_reply(reply_llm, messages: list, state: AgentState) -> str | None:
+    """Return a reply that passes validation, or None if no attempt did."""
+    retrieved = state.get("retrieved_items", []) or []
+    cafe_menu = state.get("cafe_menu", []) or []
+
+    for _ in range(REPLY_ATTEMPTS):
+        try:
+            result = reply_llm.invoke(messages)
+        except ValueError as exc:
+            # Unreadable output counts as a failed attempt. Outages are left to raise.
+            problem = f"The output could not be read ({type(exc).__name__})."
+        else:
+            problem = find_reply_problem(
+                result.reply,
+                result.mentioned_dishes,
+                retrieved,
+                cafe_menu,
+                state.get("user_query", ""),
+                cafe_name=state.get("cafe_name") or "",
+            )
+            if problem is None:
+                # Swaps in the standard message if the dish asked about is unavailable.
+                return validate_output(result.reply, cafe_menu)
+
+        logger.warning("Rejected a generated reply: %s", problem)
+        messages = [*messages, HumanMessage(content=f"Your previous reply was rejected: {problem} Write it again.")]
+    return None
+
 
 # --------------------------------------------------
 # User input understanding node
@@ -147,6 +184,8 @@ def build_retrieval_node(
 
 def build_response_generation_node(llm):
 
+    reply_llm = llm.with_structured_output(ChatReply)
+
     def generate_response(state: AgentState) -> dict[str, Any]:
 
         intent = state.get("intent", "unclear")
@@ -206,7 +245,7 @@ def build_response_generation_node(llm):
                 cafe_cuisine=state.get("cafe_cuisine"),
             )
 
-            response = llm.invoke([
+            messages = [
                 SystemMessage(content=system_prompt),
                 HumanMessage(
                     content=(
@@ -222,12 +261,16 @@ def build_response_generation_node(llm):
                         f"{jit_instruction}"
                     )
                 ),
-            ])
+            ]
 
-            response_text = response.content
-
-            if not isinstance(response_text, str):
-                response_text = str(response_text)
+            response_text = _checked_reply(reply_llm, messages, state) or build_fallback_reply(
+                intent=intent,
+                retrieved_items=retrieved,
+                cafe_menu=state.get("cafe_menu", []) or [],
+                cafe_name=state.get("cafe_name") or "our cafe",
+                has_allergies=state.get("allergy_status") == "has_allergies",
+                ask_dietary=ask_dietary,
+            )
 
         result_payload = {
             "response": response_text,

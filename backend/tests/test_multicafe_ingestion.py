@@ -7,6 +7,7 @@ from uuid import uuid4
 import pandas as pd
 import pytest
 from app.database.models import Cart, ChatSession, MenuItem
+from app.llm.models import ChatReply
 from app.llm.nodes.user_input_node import build_response_generation_node
 from app.services import cart_service
 from app.services.diet_inference import DietBatchResponse, DietItemClassification, infer_diet_batch
@@ -83,7 +84,7 @@ def test_cross_cafe_cart_rejection():
 
 def test_jit_dietary_question_only_when_labels_differ():
     fake_llm = MagicMock()
-    fake_llm.invoke.return_value = MagicMock(content="Here are some options.")
+    fake_llm.with_structured_output.return_value.invoke.return_value = ChatReply(reply="Here are some options.")
     node = build_response_generation_node(fake_llm)
 
     all_veg = node({"user_query": "idli", "intent": "recommendation", "cafe_name": "Filter & Flame", "retrieved_items": [{"name": "Idli", "diet_label": "veg"}, {"name": "Dosa", "diet_label": "veg"}]})

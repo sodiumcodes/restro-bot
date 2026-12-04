@@ -2,6 +2,7 @@
 Tests for chat message persistence and history conversion.
 """
 
+from types import SimpleNamespace
 from uuid import uuid4
 from unittest.mock import MagicMock
 
@@ -10,6 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.database.models.chat import ChatMessage
+from app.llm.models import ChatReply
 from app.services.chat_service import (
     save_chat_message,
     get_chat_history,
@@ -172,6 +174,8 @@ async def test_has_allergies_without_specifics_asks_followup_and_skips_retrieval
 
     class FakeLLM:
         def with_structured_output(self, schema):
+            if schema is ChatReply:
+                return SimpleNamespace(invoke=lambda m: ChatReply(reply=self.invoke(m).content))
             return FakeStructuredLLM()
 
         def invoke(self, messages):
@@ -243,6 +247,8 @@ async def test_removing_allergy_chip_does_not_readd_via_llm(monkeypatch):
 
     class FakeLLM:
         def with_structured_output(self, schema):
+            if schema is ChatReply:
+                return SimpleNamespace(invoke=lambda m: ChatReply(reply=self.invoke(m).content))
             return FakeStructuredLLM()
 
         def invoke(self, messages):
@@ -300,6 +306,8 @@ async def test_two_turn_recommendation_then_greeting_clears_suggestions_and_opti
 
     class FakeLLM:
         def with_structured_output(self, schema):
+            if schema is ChatReply:
+                return SimpleNamespace(invoke=lambda m: ChatReply(reply=self.invoke(m).content))
             return FakeStructuredLLM()
 
         def invoke(self, messages):
