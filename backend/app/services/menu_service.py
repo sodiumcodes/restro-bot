@@ -68,9 +68,9 @@ def get_all_menu_items(db: Session) -> list[MenuItem]:
 
 
 def get_cafe_menu_summary(db: Session, cafe_id: str) -> list[dict]:
-    """Return name, price, and availability for all non-deleted items of a cafe."""
+    """Return name, price, availability, and allergens for all non-deleted items of a cafe."""
     statement = (
-        select(MenuItem.name, MenuItem.price, MenuItem.is_available)
+        select(MenuItem.name, MenuItem.price, MenuItem.is_available, MenuItem.allergens)
         .where(
             MenuItem.cafe_id == cafe_id,
             MenuItem.deleted_at.is_(None),
@@ -79,7 +79,7 @@ def get_cafe_menu_summary(db: Session, cafe_id: str) -> list[dict]:
     )
     rows = db.execute(statement).all()
     return [
-        {"name": row.name, "price": row.price, "is_available": row.is_available}
+        {"name": row.name, "price": row.price, "is_available": row.is_available, "allergens": row.allergens}
         for row in rows
     ]
 

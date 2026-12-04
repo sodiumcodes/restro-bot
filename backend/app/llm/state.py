@@ -53,8 +53,14 @@ class AgentState(TypedDict, total=False):
     # Workflow information
     preferences_complete: bool
 
-    # Name and availability of every dish of the cafe, used to check replies
+    # Name, availability, price and allergens of every dish of the cafe
     cafe_menu: list[dict]
+
+    # What the latest message asks about particular dishes
+    asks_price: bool
+    asks_allergens: bool
+    asked_dishes: list[str]
+    asked_allergens: list[str]
 
     # Retrieval results
     retrieved_items: list[dict]

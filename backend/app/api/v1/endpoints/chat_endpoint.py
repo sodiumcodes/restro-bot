@@ -162,9 +162,14 @@ async def chat(
             "cafe_name": cafe.name if cafe else "our cafe",
             "cafe_tagline": cafe.tagline if cafe else None,
             "cafe_cuisine": cafe.cuisine if cafe else None,
-            # Names and availability only: the graph checks replies against them.
+            # The session cafe's menu: replies are checked, and dish questions answered, from it.
             "cafe_menu": [
-                {"name": item["name"], "is_available": item["is_available"]}
+                {
+                    "name": item["name"],
+                    "is_available": item["is_available"],
+                    "price": str(item.get("price", "")),
+                    "allergens": item.get("allergens"),
+                }
                 for item in (
                     get_cafe_menu_summary(db=db, cafe_id=chat_session.cafe_id)
                     if getattr(chat_session, "cafe_id", None)

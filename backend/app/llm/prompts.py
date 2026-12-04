@@ -34,6 +34,10 @@ Instructions:
 6. If customer has not discussed allergies, use "unknown".
 7. Do not guess missing preferences. If the customer has not specified a dietary preference, leave it unset.
 
+8. Set asks_price to true when the customer asks what particular dishes cost, and asks_allergens to true when they ask what particular dishes contain or whether those are safe for an allergy.
+9. List the dishes asked about in asked_dishes, as the customer wrote them (for example "brownie"). Leave it empty for general requests such as "anything under 200?" or "nut-free desserts".
+10. List the allergens the question is about in asked_allergens. Asking whether a dish contains something does not by itself mean the customer is allergic to it.
+
 Return the customer's intent and extracted preference fields in the requested structured format.
 """
 

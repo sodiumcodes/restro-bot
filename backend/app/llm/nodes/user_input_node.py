@@ -105,6 +105,10 @@ def build_user_input_node(llm):
         # Sensible defaults mean recommendations are never blocked
         return {
             "intent": result.intent,
+            "asks_price": result.asks_price,
+            "asks_allergens": result.asks_allergens,
+            "asked_dishes": result.asked_dishes,
+            "asked_allergens": result.asked_allergens,
             "dietary_preference": dietary,
             "allergy_status": allergy_status,
             "allergens": allergens,

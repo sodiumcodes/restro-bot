@@ -25,6 +25,7 @@ from app.llm.nodes.user_input_node import (
     ask_clarification,
     ask_allergens,
 )
+from app.llm.nodes.dish_info_node import answer_dish_question
 from app.llm.routes import route_after_user_input
 
 
@@ -66,6 +67,7 @@ def build_graph(
     graph.add_node("clarification", ask_clarification)
     graph.add_node("ask_allergens", ask_allergens)
     graph.add_node("retrieval", retrieval_node)
+    graph.add_node("dish_info", answer_dish_question)
     graph.add_node("response", response_node)
 
     # Define the entry point.
@@ -80,12 +82,14 @@ def build_graph(
             "ask_allergens": "ask_allergens",
             "retrieve": "retrieval",
             "respond": "response",
+            "dish_info": "dish_info",
         },
     )
 
     # Define the remaining workflow transitions.
     graph.add_edge("clarification", END)
     graph.add_edge("ask_allergens", END)
+    graph.add_edge("dish_info", END)
     graph.add_edge("retrieval", "response")
     graph.add_edge("response", END)
 

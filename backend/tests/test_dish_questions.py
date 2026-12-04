@@ -1,0 +1,108 @@
+"""Price and allergen questions are answered from menu data, never by the model. LLM is faked."""
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.messages import HumanMessage
+
+from app.llm.graph import build_graph
+from app.llm.models import ChatReply, UserInputAnalysis
+
+MENU = [
+    {"name": "Walnut Brownie", "price": "150.00", "allergens": ["tree nuts", "egg"], "is_available": True},
+    {"name": "Choco Brownie", "price": "129.50", "allergens": None, "is_available": True},
+    {"name": "Masala Dosa", "price": "90.00", "allergens": None, "is_available": True},
+    {"name": "Cold Coffee", "price": "120.00", "allergens": ["milk"], "is_available": False},
+]
+
+
+class _LLM:
+    def __init__(self):
+        self.analysis = None
+        self.reply_calls = 0
+
+    def with_structured_output(self, schema):
+        if schema is ChatReply:
+            return SimpleNamespace(invoke=self._reply)
+        return SimpleNamespace(invoke=lambda messages: self.analysis)
+
+    def _reply(self, messages):
+        self.reply_calls += 1
+        return ChatReply(reply="Happy to help!")
+
+
+class _Bot:
+    def __init__(self):
+        self.llm = _LLM()
+        self.retrievals = 0
+        self.graph = build_graph(self.llm, self._retrieve)
+
+    def _retrieve(self, *args, **kwargs):
+        self.retrievals += 1
+        return []
+
+    def ask(self, query, **analysis):
+        self.llm.analysis = UserInputAnalysis(**{"intent": "menu_question", **analysis})
+        return self.graph.invoke(
+            {"user_query": query, "messages": [HumanMessage(content=query)], "cafe_menu": MENU, "retrieved_items": []},
+            config={"configurable": {"thread_id": "t"}},
+        )["response"]
+
+
+def test_price_comes_from_the_menu_without_calling_the_reply_model():
+    bot = _Bot()
+    reply = bot.ask("how much is the walnut brownie?", asks_price=True, asked_dishes=["walnut brownie"])
+    assert reply == "Walnut Brownie is ₹150."
+    assert bot.llm.reply_calls == 0 and bot.retrievals == 0
+
+
+def test_a_short_name_lists_every_matching_dish():
+    reply = _Bot().ask("how much are the brownies?", asks_price=True, asked_dishes=["brownies"])
+    assert "Walnut Brownie is ₹150." in reply and "Choco Brownie is ₹129.50." in reply
+
+
+def test_a_full_name_in_the_question_is_found_even_if_the_model_misses_it():
+    assert _Bot().ask("price of masala dosa", asks_price=True) == "Masala Dosa is ₹90."
+
+
+def test_blank_allergens_means_confirm_with_staff():
+    reply = _Bot().ask("allergens in masala dosa?", asks_allergens=True, asked_dishes=["masala dosa"])
+    assert "doesn't specify allergens for Masala Dosa" in reply and "confirm with our staff" in reply
+
+
+def test_listed_allergens_are_mentioned():
+    reply = _Bot().ask("does the walnut brownie have nuts?", asks_allergens=True,
+                       asked_dishes=["walnut brownie"], asked_allergens=["nuts"])
+    assert "lists these allergens: tree nuts, egg." in reply
+    assert "includes nuts" in reply and "staff" not in reply
+
+
+def test_an_allergen_that_is_not_listed_is_referred_to_staff():
+    reply = _Bot().ask("sesame in the walnut brownie?", asks_allergens=True,
+                       asked_dishes=["walnut brownie"], asked_allergens=["sesame"])
+    assert "tree nuts, egg" in reply and "For sesame, please confirm with our staff." in reply
+
+
+def test_an_allergy_declared_earlier_is_checked_too():
+    bot = _Bot()
+    bot.ask("I am allergic to soy", intent="preference_only", allergy_status="has_allergies", allergens=["soy"])
+    reply = bot.ask("is the walnut brownie ok?", asks_allergens=True, asked_dishes=["walnut brownie"])
+    assert "For soy, please confirm with our staff." in reply
+
+
+def test_unknown_and_unavailable_dishes():
+    bot = _Bot()
+    assert "couldn't find" in bot.ask("how much is the waffle?", asks_price=True, asked_dishes=["waffle"])
+    gone = bot.ask("how much is cold coffee?", asks_price=True, asked_dishes=["cold coffee"])
+    assert gone == "Sorry, Cold Coffee is currently unavailable." and "120" not in gone
+
+    mixed = bot.ask("price of cold coffee and masala dosa", asks_price=True,
+                    asked_dishes=["cold coffee", "masala dosa"])
+    assert "Masala Dosa is ₹90." in mixed and "Cold Coffee" not in mixed and "isn't available" in mixed
+
+
+def test_questions_without_a_named_dish_use_the_normal_flow():
+    bot = _Bot()
+    bot.ask("how much is the walnut brownie?", asks_price=True, asked_dishes=["walnut brownie"])
+    # The previous question must not carry over to this turn.
+    assert bot.ask("what desserts do you have?", intent="recommendation") == "Happy to help!"
+    assert bot.retrievals == 1

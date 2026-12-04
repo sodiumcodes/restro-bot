@@ -29,3 +29,9 @@ class UserInputAnalysis(BaseModel):
         Literal["has_allergies", "none", "unknown"] | None
     ) = None
     allergens: list[str] | None = Field(default=None)
+
+    # Questions about particular dishes, answered from menu data.
+    asks_price: bool = False
+    asks_allergens: bool = False
+    asked_dishes: list[str] = Field(default_factory=list)
+    asked_allergens: list[str] = Field(default_factory=list)
