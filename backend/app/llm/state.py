@@ -66,8 +66,16 @@ class AgentState(TypedDict, total=False):
     asked_dishes: list[str]
     asked_allergens: list[str]
 
+    # Follow-ups: the complete search request, and whether it asks for a lower price
+    search_query: str
+    wants_cheaper: bool
+    # True when the latest search was limited to cheaper dishes
+    price_limited: bool
+
     # Retrieval results
     retrieved_items: list[dict]
+    # Id and name of the dishes last shown, in the order shown
+    last_suggested: list[dict]
 
     # Final chatbot response
     response: str

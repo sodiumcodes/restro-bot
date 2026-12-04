@@ -12,6 +12,7 @@ from app.core.constants import (
 )
 from app.core.guardrails import build_fallback_reply, find_reply_problem, validate_output
 from app.llm.models import ChatReply, UserInputAnalysis
+from app.llm.nodes.memory import price_ceiling, recent_history, suggestions_note
 from app.llm.state import AgentState
 from app.llm.prompts import USER_INPUT_PROMPT, build_response_system_prompt
 
@@ -64,15 +65,20 @@ def build_user_input_node(llm):
         if not user_query:
             return {}
 
-        # Extract intent and preferences from the latest message.
-        result = structured_llm.invoke([
-            SystemMessage(content=USER_INPUT_PROMPT),
-            HumanMessage(content=user_query),
-        ])
+        # Interpret the latest message, with earlier ones to resolve what it refers to.
+        history = recent_history(state)
+        latest = HumanMessage(content=user_query)
+        result = structured_llm.invoke(
+            [SystemMessage(content=USER_INPUT_PROMPT + suggestions_note(state)), *history, latest]
+        )
+        # An old message must not set a preference, so any found is re-read from the latest one alone.
+        preferences = result
+        if history and (result.dietary_preference or result.allergy_status in ("has_allergies", "none")):
+            preferences = structured_llm.invoke([SystemMessage(content=USER_INPUT_PROMPT), latest])
         # Preserve existing dietary preference unless updated by customer
         dietary_asked = state.get("dietary_asked", DEFAULT_DIETARY_ASKED)
-        if result.dietary_preference is not None:
-            dietary = result.dietary_preference
+        if preferences.dietary_preference is not None:
+            dietary = preferences.dietary_preference
             dietary_asked = True
         else:
             dietary = state.get("dietary_preference", DEFAULT_DIETARY_PREFERENCE)
@@ -83,17 +89,17 @@ def build_user_input_node(llm):
         allergens_asked = state.get("allergens_asked", DEFAULT_ALLERGENS_ASKED)
 
         if not state.get("allergens_overridden"):
-            if result.allergy_status == "none":
+            if preferences.allergy_status == "none":
                 allergy_status = "none"
                 allergens = []
                 allergens_confirmed = True
                 allergens_asked = True
 
-            elif result.allergy_status == "has_allergies":
+            elif preferences.allergy_status == "has_allergies":
                 allergy_status = "has_allergies"
-                if result.allergens is not None:
+                if preferences.allergens is not None:
                     allergens = list(
-                        dict.fromkeys(allergens + result.allergens)
+                        dict.fromkeys(allergens + preferences.allergens)
                     )
                 if allergens:
                     allergens_confirmed = True
@@ -105,9 +111,12 @@ def build_user_input_node(llm):
         # Sensible defaults mean recommendations are never blocked
         return {
             "intent": result.intent,
-            "asks_price": result.asks_price,
-            "asks_allergens": result.asks_allergens,
-            "asks_details": result.asks_details,
+            "asks_price": result.asks_price and not result.wants_cheaper,
+            "asks_allergens": result.asks_allergens and not result.wants_cheaper,
+            "asks_details": result.asks_details and not result.wants_cheaper,
+            "wants_cheaper": result.wants_cheaper,
+            # Without history the customer's own words are already complete.
+            "search_query": result.search_query.strip() if history else "",
             "cafe_topics": result.cafe_topics,
             "asked_dishes": result.asked_dishes,
             "asked_allergens": result.asked_allergens,
@@ -169,17 +178,23 @@ def build_retrieval_node(
         # Map "unknown" allergy status to "none" for retrieval filtering so no exclusion filter is applied
         effective_allergy_status = "none" if allergy_status == "unknown" else allergy_status
 
+        ceiling = price_ceiling(state) if state.get("wants_cheaper") else None
+        limits = {} if ceiling is None else {"max_price": ceiling}
+
         items = retrieval_fn(
             dietary,
             effective_allergy_status,
             allergens,
-            state.get("user_query", ""),
+            state.get("search_query") or state.get("user_query", ""),
             cafe_id=cafe_id,
+            **limits,
         )
 
-        return {
-            "retrieved_items": items,
-        }
+        found = {"retrieved_items": items, "price_limited": ceiling is not None}
+        # A search with no results keeps the earlier list to refer back to.
+        if items:
+            found["last_suggested"] = [{"id": i.get("id"), "name": i["name"]} for i in items]
+        return found
 
     return retrieve_menu
 
@@ -197,11 +212,18 @@ def build_response_generation_node(llm):
         intent = state.get("intent", "unclear")
         dietary_asked = state.get("dietary_asked", False)
         options = None
+        cheaper_search = state.get("wants_cheaper") and state.get("price_limited")
 
         # Cart functionality is not connected yet.
         if intent == "cart_action":
             response_text = (
                 "I can help with cart operations once that functionality is available. I haven't made any changes to your cart."
+            )
+
+        elif cheaper_search and not state.get("retrieved_items"):
+            response_text = (
+                "I couldn't find anything cheaper than that to suit you. "
+                "Want to try a different kind of dish?"
             )
 
         else:
@@ -225,6 +247,11 @@ def build_response_generation_node(llm):
                 state.get("dietary_preference", "no-preference") == "no-preference"
                 and not dietary_asked
                 and len(candidate_diets) > 1
+            )
+
+            price_note = (
+                "\n\nThe system has checked that these items cost less than what the customer was comparing with."
+                if cheaper_search else ""
             )
 
             jit_instruction = ""
@@ -253,6 +280,7 @@ def build_response_generation_node(llm):
 
             messages = [
                 SystemMessage(content=system_prompt),
+                *recent_history(state),
                 HumanMessage(
                     content=(
                         f"Customer query:\n{user_query}\n\n"
@@ -264,6 +292,7 @@ def build_response_generation_node(llm):
                         f"{state.get('allergy_status')}\n"
                         f"Allergens: "
                         f"{state.get('allergens', [])}"
+                        f"{price_note}"
                         f"{jit_instruction}"
                     )
                 ),

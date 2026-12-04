@@ -24,6 +24,12 @@
 - Cart mutations include the version last read by the client. A stale update receives `409`; the UI reloads the latest cart and asks the customer to retry/reconcile if necessary.
 - The summary stage collects order type and table number or contact (via UI form fields or one short bot question).
 
+### Conversation memory
+- Both model calls receive the last `CHAT_HISTORY_LIMIT` messages (default 8). History is context only and never changes the rules. Diet and allergy preferences are read from the latest message alone.
+- The dishes last shown are kept in order, so "the second one" or "is it spicy?" resolves to a dish name. The list is held in memory and is lost on a server restart; the messages are restored from the database.
+- A follow-up such as "yes" is rewritten into a complete menu search.
+- "Something cheaper" searches below a price taken from the database: the dish the customer names, otherwise the cheapest one last shown. If nothing is cheaper, the bot says so.
+
 ## 3. Persona and tone
 
 Friendly, brief, and helpful, like a good waiter. English only. No long paragraphs; at most 3 to 4 suggestions per reply.

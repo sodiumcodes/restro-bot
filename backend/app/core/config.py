@@ -21,6 +21,8 @@ class Settings(BaseSettings):
 
     # API configuration
     MAX_MESSAGE_LENGTH: int = 500
+    # Earlier messages sent to the model with each new one; 0 turns memory off.
+    CHAT_HISTORY_LIMIT: int = 8
     CART_MAX_QUANTITY: int = 10
 
     # Rate limiting configuration (in-memory; assumes a single worker process)

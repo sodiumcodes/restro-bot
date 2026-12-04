@@ -11,6 +11,10 @@ def route_after_user_input(state: AgentState) -> str:
     if state.get("allergy_status") == "has_allergies" and not (state.get("allergens") or []):
         return "ask_allergens"
 
+    # "Something cheaper" needs a new search however the message was classified.
+    if state.get("wants_cheaper"):
+        return "retrieve"
+
     intent = state.get("intent", "unclear")
 
     # Greetings and general questions respond directly without menu retrieval.

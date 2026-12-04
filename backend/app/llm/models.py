@@ -48,5 +48,8 @@ class UserInputAnalysis(BaseModel):
     asks_details: bool = False
     asked_dishes: list[str] = Field(default_factory=list)
     asked_allergens: list[str] = Field(default_factory=list)
+    # The latest message rewritten to make sense on its own, used for menu search.
+    search_query: str = ""
+    wants_cheaper: bool = False
     # Questions about the cafe itself, answered from its stored details.
     cafe_topics: list[CafeTopic] = Field(default_factory=list)

@@ -7,6 +7,7 @@ Combines:
 """
 
 import re
+from decimal import Decimal
 from sqlalchemy import cast, func, or_, select, text
 from pgvector.sqlalchemy import HALFVEC
 from app.core.config import settings
@@ -290,7 +291,8 @@ class MenuRetriever:
         allergy_status: str,
         allergens: list[str],
         query: str,
-        cafe_id: str
+        cafe_id: str,
+        max_price: Decimal | None = None,
     ) -> list[dict]:
         """
         Main retrieval pipeline.
@@ -333,6 +335,10 @@ class MenuRetriever:
         diet_labels = allowed_diet_labels(dietary_preference)
         if diet_labels is not None:
             filters.append(MenuItem.diet_label.in_(diet_labels))
+
+        # Set for "something cheaper": only dishes strictly below this price.
+        if max_price is not None:
+            filters.append(MenuItem.price < max_price)
 
         # Cast stored embeddings to half-precision vectors.
         # This allows cosine distance calculation using HALFVEC.
