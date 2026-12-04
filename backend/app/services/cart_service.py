@@ -2,6 +2,7 @@ import copy
 from decimal import Decimal
 from uuid import UUID
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from app.core.config import settings
@@ -96,6 +97,15 @@ def _build_response( session_id: UUID, version: int, lines_data: list[dict], db:
         total=total
     )
 
+def _create_cart_if_missing(db: Session, session_id: UUID) -> None:
+    """Insert an empty cart unless the session already has one."""
+    # ON CONFLICT lets parallel first requests share one row instead of colliding.
+    db.execute(
+        insert(Cart)
+        .values(session_id=session_id, state={"lines": []}, version=1)
+        .on_conflict_do_nothing(index_elements=[Cart.session_id])
+    )
+
 def get_cart(db: Session, session_id: UUID) -> CartResponse:
     """Retrieve the cart, creating an empty one if it does not exist."""
 
@@ -105,9 +115,9 @@ def get_cart(db: Session, session_id: UUID) -> CartResponse:
 
     # Initialize a new cart with version 1 when no cart exists.
     if not cart:
-        cart = Cart(session_id=session_id, state={"lines": []}, version=1)
-        db.add(cart)
+        _create_cart_if_missing(db, session_id)
         db.commit()
+        cart = db.get(Cart, session_id)
 
     # Build the response using the latest menu item details.
     return _build_response(
@@ -238,44 +248,44 @@ def _mutate_cart(
     # Validate the session before allowing cart modifications.
     _validate_session(db, session_id)
 
-    # Retrieve the existing cart or initialize a new one.
-    cart = db.get(Cart, session_id) or Cart(
-        session_id=session_id,
-        state={"lines": []},
-        version=1
-    )
+    try:
+        _create_cart_if_missing(db, session_id)
 
-    # Add a newly initialized cart to the current database session.
-    # Check the mapped Cart model instance, not cart.session_id which causes UnmappedInstanceError.
-    if cart not in db:
-        db.add(cart)
-        db.flush()
+        # Lock the row so the version check and the write cannot be interleaved.
+        # populate_existing discards any copy read before the lock was held.
+        cart = db.get(Cart, session_id, with_for_update=True, populate_existing=True)
 
-    # Prevent overwriting changes made by another request or client.
-    if cart.version != expected_version:
-        # Return the latest cart state so the client can resolve the conflict.
-        raise StaleCartVersionError(
-            _build_response(
-                session_id,
-                cart.version,
-                cart.state.get("lines", []),
-                db
+        # Prevent overwriting changes made by another request or client.
+        if cart.version != expected_version:
+            # Return the latest cart state so the client can resolve the conflict.
+            raise StaleCartVersionError(
+                _build_response(
+                    session_id,
+                    cart.version,
+                    cart.state.get("lines", []),
+                    db
+                )
             )
-        )
 
-    # Deepcopy lines so mutations do not mutate in-place before dirty check
-    new_lines = mutate_fn(copy.deepcopy(cart.state.get("lines", [])))
+        # Deepcopy lines so mutations do not mutate in-place before dirty check
+        new_lines = mutate_fn(copy.deepcopy(cart.state.get("lines", [])))
 
-    # Save the updated cart state and explicitly flag JSONB column as modified
-    cart.state = {"lines": new_lines}
-    flag_modified(cart, "state")
-    cart.version += 1
+        # Save the updated cart state and explicitly flag JSONB column as modified
+        cart.state = {"lines": new_lines}
+        flag_modified(cart, "state")
+        # Kept locally: re-reading after commit could pick up a later request's version.
+        new_version = cart.version + 1
+        cart.version = new_version
 
-    # Persist the changes to the database.
-    db.commit()
+        # Persist the changes to the database.
+        db.commit()
+    except Exception:
+        # Release the row lock straight away.
+        db.rollback()
+        raise
 
     # Return the updated cart with recalculated totals.
-    return _build_response(session_id, cart.version, new_lines, db)
+    return _build_response(session_id, new_version, new_lines, db)
 
 def remove_item(
     db: Session,

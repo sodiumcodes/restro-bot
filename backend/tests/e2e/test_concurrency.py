@@ -1,13 +1,14 @@
 """Concurrency and idempotency end-to-end tests."""
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
 from app.database.models import Cart, ChatSession, Order
-from app.services import order_service
+from app.services import cart_service, order_service
 from tests.e2e.conftest import TestSession
 
 pytestmark = pytest.mark.e2e
@@ -104,3 +105,86 @@ def test_parallel_confirms_with_same_key_return_the_same_order(monkeypatch, db_s
 
     assert len(orders) == 1
     assert results == [orders[0].id, orders[0].id]
+
+
+def _mutate_in_parallel(monkeypatch, db, lines, version, mutate):
+    """Run two cart mutations from the same version, each on its own database session."""
+    session_id = uuid4()
+    db.add(ChatSession(id=session_id, cafe_id="CAFE001"))
+    db.flush()
+    if lines is not None:
+        db.add(Cart(session_id=session_id, state={"lines": lines}, version=version))
+    db.commit()
+
+    # Hold each request between the version check and the write.
+    # A correctly locked second request never gets here, and the barrier times out.
+    barrier = threading.Barrier(2)
+    real_deepcopy = cart_service.copy.deepcopy
+
+    def deepcopy_after_barrier(value):
+        try:
+            barrier.wait(timeout=2)
+        except threading.BrokenBarrierError:
+            pass
+        return real_deepcopy(value)
+
+    monkeypatch.setattr(cart_service, "copy", SimpleNamespace(deepcopy=deepcopy_after_barrier))
+
+    def run(arg):
+        with TestSession() as own_db:
+            try:
+                return mutate(own_db, session_id, arg, version)
+            except Exception as exc:
+                return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run, [2, 3]))
+
+    with TestSession() as check_db:
+        cart = check_db.get(Cart, session_id)
+    return results, cart
+
+
+def _assert_one_winner(results, cart):
+    stale = [r for r in results if isinstance(r, cart_service.StaleCartVersionError)]
+    winners = [r for r in results if not isinstance(r, Exception)]
+    assert len(winners) == 1 and len(stale) == 1, results
+    assert cart.version == winners[0].version
+    assert [l["quantity"] for l in cart.state["lines"]] == [l.quantity for l in winners[0].lines]
+    # The loser is told the state that actually won, so the client can retry on it.
+    assert stale[0].current_cart.version == cart.version
+
+
+def test_parallel_updates_with_the_same_version_do_not_lose_a_write(monkeypatch, db_session):
+    results, cart = _mutate_in_parallel(
+        monkeypatch, db_session, [{"item_id": 1, "quantity": 1}], 2,
+        lambda db, sid, qty, version: cart_service.update_item(db, sid, 1, qty, None, version),
+    )
+    _assert_one_winner(results, cart)
+
+
+def test_parallel_first_adds_do_not_collide_creating_the_cart(monkeypatch, db_session):
+    results, cart = _mutate_in_parallel(
+        monkeypatch, db_session, None, 1,
+        lambda db, sid, qty, version: cart_service.add_item(db, sid, 1, qty, None, version),
+    )
+    _assert_one_winner(results, cart)
+
+
+def test_parallel_first_read_waits_for_a_cart_being_created(db_session):
+    session_id = uuid4()
+    db_session.add(ChatSession(id=session_id, cafe_id="CAFE001"))
+    db_session.commit()
+
+    def read():
+        with TestSession() as own_db:
+            return cart_service.get_cart(own_db, session_id)
+
+    with TestSession() as creator, ThreadPoolExecutor(max_workers=1) as pool:
+        # Another request has inserted the cart but not committed yet.
+        creator.add(Cart(session_id=session_id, state={"lines": []}, version=1))
+        creator.flush()
+        reader = pool.submit(read)
+        threading.Event().wait(1)
+        creator.commit()
+        assert reader.result(timeout=10).version == 1

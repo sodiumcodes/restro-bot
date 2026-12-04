@@ -22,7 +22,7 @@ def _mock_db(item=None, order_exists=False, session_exists=True, cart=None):
         (uuid4() if session_exists else None) if "sessions" in str(stmt).lower()
         else ((1 if order_exists else None) if "orders" in str(stmt).lower() else None)
     )
-    db.get.side_effect = lambda model, id_: item if model is MenuItem and item and item.id == id_ else (cart if model is Cart else None)
+    db.get.side_effect = lambda model, id_, **_: item if model is MenuItem and item and item.id == id_ else (cart if model is Cart else None)
     db.scalars.return_value.all.return_value = [item] if item else []
     return db
 
