@@ -79,46 +79,6 @@ def test_get_missing_chat_session():
     assert result is None
 
 
-def test_get_or_create_existing_session(monkeypatch):
-    """Verify that an existing session is reused."""
-
-    db = MagicMock()
-    session_id = uuid4()
-
-    expected_session = MagicMock(spec=ChatSession)
-
-    monkeypatch.setattr(
-        session_service,
-        "get_chat_session",
-        lambda db, session_id: expected_session,
-    )
-
-    result = session_service.get_or_create_chat_session(
-        db=db,
-        session_id=session_id,
-    )
-
-    assert result == expected_session
-
-
-def test_get_or_create_missing_session(monkeypatch):
-    """Verify that an invalid supplied ID raises an exception."""
-
-    db = MagicMock()
-
-    monkeypatch.setattr(
-        session_service,
-        "get_chat_session",
-        lambda db, session_id: None,
-    )
-
-    with pytest.raises(session_service.SessionNotFoundError):
-        session_service.get_or_create_chat_session(
-            db=db,
-            session_id=uuid4(),
-        )
-
-
 def test_update_session_activity(monkeypatch):
     """Verify that the last activity timestamp is updated."""
 

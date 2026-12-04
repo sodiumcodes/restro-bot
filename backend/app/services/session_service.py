@@ -88,32 +88,6 @@ def get_chat_session(
     return None
 
 
-def get_or_create_chat_session(
-    db: DBSession,
-    session_id: UUID | None = None,
-) -> ChatSession:
-    """
-    Retrieve an existing session or create a new one.
-    A supplied but invalid session ID must never silently
-    result in a new session.
-    """
-
-    if session_id is None:
-        return create_chat_session(db)
-
-    chat_session = get_chat_session(
-        db=db,
-        session_id=session_id,
-    )
-
-    if chat_session is None:
-        raise SessionNotFoundError(
-            f"Chat session '{session_id}' does not exist."
-        )
-
-    return chat_session
-
-
 def update_session_activity(
     db: DBSession,
     session_id: UUID,

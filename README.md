@@ -80,6 +80,7 @@ docker compose up -d
 # 2. Backend
 cd backend
 python -m venv .venv && source .venv/bin/activate
+pip install uv
 pip install -r requirements.txt
 alembic upgrade head                 # create tables + enable pgvector
 uvicorn app.main:app --reload        # http://localhost:8000  (API docs at /docs)
@@ -120,3 +121,11 @@ The ingestion script is idempotent per `(cafe_id, name)` and wraps each file in 
 - [API spec](docs/api-spec.md)
 - [Conversation design](docs/conversation-design.md)
 - [Evaluation plan](docs/evaluation.md)
+
+## Data Retention
+
+Run the retention cleanup script on a daily schedule (cron or Windows Task Scheduler) from `backend/`:
+
+```bash
+python -m scripts.cleanup_retention
+```

@@ -267,10 +267,10 @@ class MenuRetriever:
     allergen verification and dietary filtering.
     """
 
-    def __init__(self, top_k: int = 5):
+    def __init__(self, top_k: int | None = None):
 
         # Number of final menu items to return.
-        self.top_k = top_k
+        self.top_k = top_k if top_k is not None else settings.RETRIEVAL_TOP_K
 
         # Initialize the embedding service.
         self.embedding_service = EmbeddingService()

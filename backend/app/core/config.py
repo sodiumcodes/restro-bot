@@ -11,7 +11,8 @@ class Settings(BaseSettings):
     # Application settings
     APP_NAME: str = "Cafe Chatbot"
     APP_ENV: str = "development"
-    DEBUG: bool = True
+    DEBUG: bool = False
+    SQL_ECHO: bool = False
     LOG_LEVEL: str = "INFO"
 
     DATABASE_URL: str
@@ -37,6 +38,9 @@ class Settings(BaseSettings):
     
     # Data retention
     RETENTION_DAYS: int = 30
+
+    # Retrieval configuration
+    RETRIEVAL_TOP_K: int = 5
 
     # Embedding configuration
     EMBEDDING_PROVIDER: str 

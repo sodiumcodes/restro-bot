@@ -19,6 +19,7 @@ ENV/
 # Environment Variables / Secrets
 # ==============================
 backend/.env
+frontend/.env.local
 
 # ==============================
 # IDE / Editor
@@ -110,3 +111,5 @@ tmp/
 
 frontend/.next
 frontend/node_modules
+
+data/*

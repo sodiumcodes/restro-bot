@@ -6,7 +6,7 @@ from app.core.config import settings
 engine = create_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True, #checks whether a pooled connection is still alive before using it.
-    echo=settings.DEBUG #prints SQL statements during development.
+    echo=settings.SQL_ECHO #prints SQL statements only when SQL_ECHO is enabled.
 )
 
 # SessionLocal is a factory that creates new database sessions.

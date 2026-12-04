@@ -8,6 +8,7 @@ from pydantic import (
     Field,
     field_validator,
 )
+from app.core.config import settings
 from app.schemas.cart_schema import CartResponse
 
 
@@ -38,7 +39,7 @@ class ChatRequest(BaseModel):
     # Message sent by the user.
     message: str = Field(
         min_length=1,
-        max_length=500,
+        max_length=settings.MAX_MESSAGE_LENGTH,
     )
     # Optional structured options selected by user (e.g. dietary or allergen choices)
     selected_options: SelectedOptions | None = None
