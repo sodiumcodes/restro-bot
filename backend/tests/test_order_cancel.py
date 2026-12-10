@@ -5,6 +5,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.database.models import Order, OrderItem
+from app.errors.order_error import OrderCancelError, OrderForbiddenError
+from app.errors.staff_error import InvalidStatusTransitionError
 from app.services import order_service, staff_service
 
 
@@ -50,7 +52,7 @@ def test_cancel_after_window_expired_raises_409():
     db = MagicMock()
     db.scalar.side_effect = [order, now]
 
-    with pytest.raises(order_service.OrderCancelError, match="expired"):
+    with pytest.raises(OrderCancelError, match="expired"):
         order_service.cancel_order(db, order_id=77, access_token="valid-token-123")
     assert order.status == "placed"
     db.commit.assert_not_called()
@@ -61,7 +63,7 @@ def test_cancel_when_preparing_raises_409():
     db = MagicMock()
     db.scalar.side_effect = [order, now]
 
-    with pytest.raises(order_service.OrderCancelError, match="already being prepared"):
+    with pytest.raises(OrderCancelError, match="already being prepared"):
         order_service.cancel_order(db, order_id=77, access_token="valid-token-123")
     assert order.status == "preparing"
 
@@ -71,7 +73,7 @@ def test_cancel_wrong_token_forbidden():
     db = MagicMock()
     db.scalar.side_effect = [order, now]
 
-    with pytest.raises(order_service.OrderForbiddenError):
+    with pytest.raises(OrderForbiddenError):
         order_service.cancel_order(db, order_id=77, access_token="wrong-token")
 
 
@@ -91,5 +93,5 @@ def test_staff_cannot_transition_cancelled_order():
     db = MagicMock()
     db.scalar.return_value = order
 
-    with pytest.raises(staff_service.InvalidStatusTransitionError):
+    with pytest.raises(InvalidStatusTransitionError):
         staff_service.update_order_status(db, order_id=77, new_status="preparing", cafe_id="CAFE001")

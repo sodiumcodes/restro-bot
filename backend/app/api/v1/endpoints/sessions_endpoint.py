@@ -8,25 +8,19 @@ Responsibilities:
 
 from uuid import UUID
 from fastapi import Depends, HTTPException, Query, Request
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.api.v1.router import session_router as router
 from app.core.rate_limit import session_limiter
 from app.database.connection import get_db
-from app.database.models.order import Order
+from app.errors.session_error import SessionClosedError, SessionCompletedError, SessionExpiredError
 from app.schemas.chat_schema import ChatHistoryResponse, ChatMessageResponse
 from app.schemas.session_schema import SessionCreateRequest, SessionCreateResponse, SessionStatusResponse
 from app.services.chat_service import get_chat_history
 from app.services.session_service import (
+    close_chat_session,
     create_chat_session,
     get_chat_session,
-    close_chat_session,
     validate_session_active,
-    InvalidCafeError,
-    SessionNotFoundError,
-    SessionExpiredError,
-    SessionCompletedError,
-    SessionClosedError,
 )
 
 
@@ -42,11 +36,7 @@ def create_session(
 ) -> SessionCreateResponse:
     """Create a new customer chat session scoped to a valid cafe."""
     session_limiter.check(request)
-
-    try:
-        chat_session = create_chat_session(db, cafe_id=payload.cafe_id)
-    except InvalidCafeError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    chat_session = create_chat_session(db, cafe_id=payload.cafe_id)
 
     return SessionCreateResponse(
         session_id=chat_session.id,
@@ -70,11 +60,6 @@ def get_session(
             session_id=chat_session.id,
             cafe_id=chat_session.cafe_id,
             status=chat_session.status,
-        )
-    except SessionNotFoundError:
-        raise HTTPException(
-            status_code=404,
-            detail="Chat session not found.",
         )
     except SessionExpiredError:
         return SessionStatusResponse(
@@ -102,17 +87,11 @@ def close_session(
     db: Session = Depends(get_db),
 ) -> SessionStatusResponse:
     """Idempotently close an active customer session."""
-    try:
-        chat_session = close_chat_session(db=db, session_id=session_id)
-        return SessionStatusResponse(
-            session_id=chat_session.id,
-            status=chat_session.status,
-        )
-    except SessionNotFoundError:
-        raise HTTPException(
-            status_code=404,
-            detail="Chat session not found.",
-        )
+    chat_session = close_chat_session(db=db, session_id=session_id)
+    return SessionStatusResponse(
+        session_id=chat_session.id,
+        status=chat_session.status,
+    )
 
 
 @router.get(

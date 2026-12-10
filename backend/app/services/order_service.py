@@ -4,35 +4,27 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.database.models import Cafe, Cart, ChatSession, MenuItem, Order, OrderIdempotency, OrderItem
+from app.errors.cart_error import StaleCartError
+from app.errors.order_error import (
+    EmptyCartError,
+    IdempotencyConflictError,
+    ItemUnavailableError,
+    OrderCancelError,
+    OrderForbiddenError,
+    OrderNotFoundError,
+)
+from app.errors.session_error import SessionNotFoundError
 from app.schemas.order_schema import OrderItemResponse, OrderResponse
 from app.services import cart_service, session_service
 
-class OrderError(Exception): """Base order error."""
-class OrderSessionNotFoundError(OrderError): """Session not found."""
-class OrderSessionClosedError(OrderError): """Order already placed for session."""
-class OrderSessionExpiredError(OrderError): """Session expired due to inactivity."""
-class OrderNotFoundError(OrderError): """Order not found."""
-class OrderForbiddenError(OrderError): """Invalid or missing order access token."""
-class OrderCancelError(OrderError): """Order cannot be cancelled."""
-class EmptyCartError(OrderError): """Cart is empty."""
-class ItemUnavailableError(OrderError): """Item unavailable at placement."""
-class IdempotencyConflictError(OrderError): """Key reused with different payload."""
-class StaleCartError(OrderError):
-    """Raised when cart version differs from client confirmation."""
-    def __init__(self, current_cart):
-        self.current_cart = current_cart
-        super().__init__("Stale cart version.")
-
 
 def _get_db_now(db: Session) -> datetime:
-    """Fetch current UTC timestamp from PostgreSQL (with UTC fallback for mocked DBs)."""
-    val = db.scalar(select(func.now()))
-    if isinstance(val, datetime):
-        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc)
+    """Current time from PostgreSQL, so time-window checks don't depend on the app server clock."""
+    return db.scalar(select(func.now()))
 
 
 def _hash_request(data: dict) -> str:
@@ -52,17 +44,8 @@ def _format_order(order: Order, server_time: datetime | None = None) -> OrderRes
     ) for i in order.items]
 
     created_at = order.created_at
-    if isinstance(created_at, datetime) and created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-
-    cancelled_at = getattr(order, "cancelled_at", None)
-    if isinstance(cancelled_at, datetime) and cancelled_at.tzinfo is None:
-        cancelled_at = cancelled_at.replace(tzinfo=timezone.utc)
-
     cancel_deadline = (
-        created_at + timedelta(seconds=settings.ORDER_CANCEL_WINDOW_SECONDS)
-        if isinstance(created_at, datetime)
-        else None
+        created_at + timedelta(seconds=settings.ORDER_CANCEL_WINDOW_SECONDS) if created_at else None
     )
 
     return OrderResponse(
@@ -73,58 +56,92 @@ def _format_order(order: Order, server_time: datetime | None = None) -> OrderRes
         contact=order.contact, 
         total=order.total_amount, 
         items=items,
-        access_token=getattr(order, "access_token", None) or None,
-        created_at=created_at if isinstance(created_at, datetime) else None,
-        cancelled_at=cancelled_at if isinstance(cancelled_at, datetime) else None,
+        access_token=order.access_token or None,
+        created_at=created_at,
+        cancelled_at=order.cancelled_at,
         cancel_deadline=cancel_deadline,
         server_time=server_time or datetime.now(timezone.utc),
     )
 
 
-def create_order(db: Session, session_id: UUID, order_type: str, cart_version: int,
-                 table_number: str | None, contact: str | None, idempotency_key: str) -> OrderResponse:
-    
-    # 1. Validate session existence
-    chat_session = session_service.get_chat_session(db, session_id)
-    if not chat_session:
-        raise OrderSessionNotFoundError(f"Session {session_id} not found.")
+def _lock_session(db: Session, session_id: UUID) -> ChatSession | None:
+    # Row lock held until commit/rollback, so confirms for one session run one at a time.
+    stmt = (
+        select(ChatSession)
+        .where(ChatSession.id == session_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return db.execute(stmt).scalar_one_or_none()
 
-    req_data = {
-                "session_id": str(session_id), 
-                "order_type": order_type, 
-                "table": table_number, 
-                "contact": contact
-            }
-    req_hash = _hash_request(req_data)
 
-    # 2. Check idempotency record (must allow retries even if session completed)
-    existing_rec = db.scalar(select(OrderIdempotency).where(
-        OrderIdempotency.session_id == session_id, 
+def _replay_order(db: Session, session_id: UUID, idempotency_key: str, req_hash: str) -> OrderResponse | None:
+    """Return the order already placed under this key, or None if the key is unused."""
+    record = db.scalar(select(OrderIdempotency).where(
+        OrderIdempotency.session_id == session_id,
         OrderIdempotency.idempotency_key == idempotency_key
     ))
-    if existing_rec:
-        if existing_rec.request_hash == req_hash: 
-            return _format_order(existing_rec.order)
-
+    if not record:
+        return None
+    if record.request_hash != req_hash:
         raise IdempotencyConflictError("Idempotency key reused with different request payload.")
+    return _format_order(record.order)
+
+
+def create_order(db: Session, session_id: UUID, order_type: str, cart_version: int,
+                 table_number: str | None, contact: str | None, idempotency_key: str) -> OrderResponse:
+    """Place an order from the session's cart in a single locked transaction."""
+    req_hash = _hash_request({
+        "session_id": str(session_id),
+        "order_type": order_type,
+        "table": table_number,
+        "contact": contact
+    })
+
+    try:
+        return _create_order_locked(
+            db, session_id, order_type, cart_version, table_number, contact, idempotency_key, req_hash
+        )
+    except IntegrityError:
+        # The unique key is the last line of defence: hand back the winner's order.
+        db.rollback()
+        replay = _replay_order(db, session_id, idempotency_key, req_hash)
+        if replay is None:
+            raise
+        return replay
+    except Exception:
+        # Release row locks as soon as a confirm is rejected.
+        db.rollback()
+        raise
+
+
+def _create_order_locked(db: Session, session_id: UUID, order_type: str, cart_version: int,
+                         table_number: str | None, contact: str | None, idempotency_key: str,
+                         req_hash: str) -> OrderResponse:
+    # Nothing here may commit before the final commit, or the locks are released early.
+
+    # 1. Lock the session and validate it exists
+    chat_session = _lock_session(db, session_id)
+    if not chat_session:
+        raise SessionNotFoundError(f"Session {session_id} not found.")
+
+    # 2. Check idempotency record (must allow retries even if session completed)
+    replay = _replay_order(db, session_id, idempotency_key, req_hash)
+    if replay is not None:
+        return replay
 
     # 3. Check session lifecycle status (completed, closed, expired)
-    try:
-        session_service.validate_session_active(db, session_id, slide_activity=False)
-    except session_service.SessionExpiredError as e:
-        raise OrderSessionExpiredError(str(e))
-    except (session_service.SessionCompletedError, session_service.SessionClosedError) as e:
-        raise OrderSessionClosedError(str(e))
+    session_service.validate_session_active(db, session_id, slide_activity=False)
 
     # 4. Validate cart lines and concurrency version
-    cart = db.get(Cart, session_id)
+    cart = db.get(Cart, session_id, with_for_update=True, populate_existing=True)
     lines_data = cart.state.get("lines", []) if cart else []
 
     if not lines_data: 
         raise EmptyCartError("Cannot place order with an empty cart.")
 
     if not cart or cart.version != cart_version:
-        raise StaleCartError(cart_service.get_cart(db, session_id))
+        raise StaleCartError(cart_service.cart_snapshot(db, session_id))
 
     # 5. Re-check item availability and recalculate totals strictly from DB
     item_ids = [l["item_id"] for l in lines_data]
@@ -133,13 +150,16 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
             for m in db.scalars(select(MenuItem)
             .where(MenuItem.id.in_(item_ids))).all()
         }
+    current_cart = cart_service.build_cart_response(
+        session_id, cart.version, lines_data, db, cafe_id=chat_session.cafe_id
+    )
+    if current_cart.unavailable_lines:
+        raise ItemUnavailableError(current_cart)
+
     order_items_to_create, total_amount = [], Decimal("0.00")
 
     for l in lines_data:
-        m = menu_items.get(l["item_id"])
-        if not m or m.deleted_at or not m.is_available or m.cafe_id != chat_session.cafe_id:
-            name = m.name if m else f"Item {l['item_id']}"
-            raise ItemUnavailableError(f"Menu item '{name}' is no longer available.")
+        m = menu_items[l["item_id"]]
         unit_price = Decimal(str(m.price))
         line_tot = unit_price * l["quantity"]
         total_amount += line_tot
@@ -153,11 +173,11 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
         ))
 
     # 6. Atomically persist order, items, idempotency key, complete session, and clear cart
-    cafe = db.get(Cafe, chat_session.cafe_id) if getattr(chat_session, "cafe_id", None) else None
+    cafe = db.get(Cafe, chat_session.cafe_id)
     access_token = secrets.token_urlsafe(32)
     order = Order(
         session_id=session_id,
-        cafe_id=getattr(chat_session, "cafe_id", None),
+        cafe_id=chat_session.cafe_id,
         cafe_name=cafe.name if cafe else None,
         order_type=order_type, 
         table_number=table_number,
@@ -176,9 +196,8 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
                         )
     cart.state, cart.version = {"lines": []}, cart.version + 1
 
-    # Mark session completed and clear active_order_id in the same transaction
+    # Mark the session completed in the same transaction
     chat_session.status = "completed"
-    chat_session.active_order_id = None
 
     db.commit()
     db.refresh(order)
@@ -201,9 +220,7 @@ def get_order_for_customer(db: Session, order_id: int, access_token: str) -> Ord
 
 def cancel_order(db: Session, order_id: int, access_token: str) -> OrderResponse:
     """Cancel an order within ORDER_CANCEL_WINDOW_SECONDS if still in 'placed' status."""
-    stmt = select(Order).where(Order.id == order_id).with_for_update()
-    scalar_order = db.scalar(stmt)
-    order = scalar_order if isinstance(scalar_order, Order) else db.get(Order, order_id)
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     order = _verify_order_access(order, order_id, access_token)
 
     db_now = _get_db_now(db)
@@ -215,12 +232,8 @@ def cancel_order(db: Session, order_id: int, access_token: str) -> OrderResponse
     if order.status != "placed":
         raise OrderCancelError("Order is already being prepared and can no longer be cancelled.")
 
-    created_at = order.created_at
-    if isinstance(created_at, datetime):
-        if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=timezone.utc)
-        if (db_now - created_at) > timedelta(seconds=settings.ORDER_CANCEL_WINDOW_SECONDS):
-            raise OrderCancelError("Cancellation window has expired.")
+    if (db_now - order.created_at) > timedelta(seconds=settings.ORDER_CANCEL_WINDOW_SECONDS):
+        raise OrderCancelError("Cancellation window has expired.")
 
     order.status = "cancelled"
     order.cancelled_at = db_now

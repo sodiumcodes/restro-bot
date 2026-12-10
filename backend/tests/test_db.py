@@ -90,3 +90,24 @@ def test_database_session_can_execute_select_one(monkeypatch):
         db_generator.close()
 
     mock_db.close.assert_called_once()
+
+
+def test_health_endpoint_ok_and_db_failure():
+    from fastapi.testclient import TestClient
+    from app.database.connection import get_db
+    from app.main import app
+
+    ok_db = MagicMock()
+    app.dependency_overrides[get_db] = lambda: ok_db
+    client = TestClient(app)
+    res_ok = client.get("/api/v1/health")
+    assert res_ok.status_code == 200
+    assert res_ok.json() == {"status": "ok", "db": "ok"}
+
+    bad_db = MagicMock()
+    bad_db.execute.side_effect = RuntimeError("db down")
+    app.dependency_overrides[get_db] = lambda: bad_db
+    res_bad = client.get("/api/v1/health")
+    app.dependency_overrides.clear()
+    assert res_bad.status_code == 503
+    assert res_bad.json() == {"status": "error", "db": "unavailable"}

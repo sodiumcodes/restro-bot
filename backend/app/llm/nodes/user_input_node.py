@@ -1,17 +1,87 @@
 import json
+import logging
 from typing import Any, Callable
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from app.core.constants import (
-    DEFAULT_DIETARY_PREFERENCE,
-    DEFAULT_ALLERGY_STATUS,
-    DEFAULT_ALLERGENS,
-    DEFAULT_ALLERGENS_CONFIRMED,
-    DEFAULT_DIETARY_ASKED,
-    DEFAULT_ALLERGENS_ASKED,
+from app.core.dietary import (
+    ALLERGY_QUESTION_OPTIONS,
+    DIETARY_QUESTION_OPTIONS,
+    avoid_set,
+    canonical_allergens,
+    normalize_dietary_preference,
 )
-from app.llm.models import UserInputAnalysis
+from app.core.guardrails import build_fallback_reply, find_reply_problem, validate_output
+from app.llm.models import ChatReply, UserInputAnalysis
+from app.llm.nodes.memory import price_ceiling, recent_history, suggestions_note
 from app.llm.state import AgentState
 from app.llm.prompts import USER_INPUT_PROMPT, build_response_system_prompt
+
+logger = logging.getLogger(__name__)
+
+NO_ALLERGY_ANSWERS = {"none", "no", "no allergies"}
+
+# The first answer plus one retry.
+REPLY_ATTEMPTS = 2
+
+
+def option_group(key: str, group_type: str, pairs: list[tuple[str, str]]) -> dict:
+    return {
+        "key": key,
+        "type": group_type,
+        "options": [{"label": label, "value": value} for label, value in pairs],
+    }
+
+
+def allergy_question() -> dict:
+    return option_group("allergens", "multi_select", ALLERGY_QUESTION_OPTIONS)
+
+
+def apply_preferences(state: AgentState, dietary: Any = None, allergens: Any = None) -> dict[str, Any]:
+    """Merge newly stated preferences into state. None means "not mentioned", so earlier answers are kept."""
+    updates: dict[str, Any] = {}
+
+    preference = normalize_dietary_preference(dietary)
+    if preference:
+        updates["dietary_preference"] = preference
+        updates["dietary_asked"] = True
+
+    if allergens is not None:
+        values = [allergens] if isinstance(allergens, str) else list(allergens)
+        named = canonical_allergens(v for v in values if str(v).strip().casefold() not in NO_ALLERGY_ANSWERS)
+        # An explicit "none" clears earlier allergens; named ones add to them.
+        updates["allergens"] = sorted(set(state.get("allergens", [])) | named) if named else []
+        updates["allergens_asked"] = True
+
+    return updates
+
+
+def _checked_reply(reply_llm, messages: list, state: AgentState) -> str | None:
+    """Return a reply that passes validation, or None if no attempt did."""
+    retrieved = state.get("retrieved_items", []) or []
+    cafe_menu = state.get("cafe_menu", []) or []
+
+    for _ in range(REPLY_ATTEMPTS):
+        try:
+            result = reply_llm.invoke(messages)
+        except ValueError as exc:
+            # Unreadable output counts as a failed attempt. Outages are left to raise.
+            problem = f"The output could not be read ({type(exc).__name__})."
+        else:
+            problem = find_reply_problem(
+                result.reply,
+                result.mentioned_dishes,
+                retrieved,
+                cafe_menu,
+                state.get("user_query", ""),
+                cafe_name=state.get("cafe_name") or "",
+            )
+            if problem is None:
+                # Swaps in the standard message if the dish asked about is unavailable.
+                return validate_output(result.reply, cafe_menu)
+
+        logger.warning("Rejected a generated reply: %s", problem)
+        messages = [*messages, HumanMessage(content=f"Your previous reply was rejected: {problem} Write it again.")]
+    return None
+
 
 # --------------------------------------------------
 # User input understanding node
@@ -22,105 +92,102 @@ def build_user_input_node(llm):
     structured_llm = llm.with_structured_output(UserInputAnalysis)
 
     def process_user_input(state: AgentState) -> dict[str, Any]:
+        # Per-turn outputs start empty so earlier suggestions or option buttons are not re-sent.
+        updates: dict[str, Any] = {"retrieved_items": [], "options": None}
+
+        # Button answers are explicit, so they are applied first and win over the text this turn.
+        chosen = state.get("selected_options") or {}
+        updates.update(apply_preferences(state, chosen.get("dietary"), chosen.get("allergens")))
 
         user_query = state.get("user_query", "").strip()
         if not user_query:
-            return {}
+            updates["intent"] = "unclear"
+            return updates
 
-        # Extract intent and preferences from the latest message.
-        result = structured_llm.invoke([
-            SystemMessage(content=USER_INPUT_PROMPT),
-            HumanMessage(content=user_query),
-        ])
-        # Preserve existing dietary preference unless updated by customer
-        dietary_asked = state.get("dietary_asked", DEFAULT_DIETARY_ASKED)
-        if result.dietary_preference is not None:
-            dietary = result.dietary_preference
-            dietary_asked = True
-        else:
-            dietary = state.get("dietary_preference", DEFAULT_DIETARY_PREFERENCE)
-        # Preserve existing allergy information unless explicitly updated
-        allergy_status = state.get("allergy_status", DEFAULT_ALLERGY_STATUS)
-        allergens = state.get("allergens", DEFAULT_ALLERGENS)
-        allergens_confirmed = state.get("allergens_confirmed", DEFAULT_ALLERGENS_CONFIRMED)
-        allergens_asked = state.get("allergens_asked", DEFAULT_ALLERGENS_ASKED)
+        # Interpret the latest message, with earlier ones to resolve what it refers to.
+        history = recent_history(state)
+        latest = HumanMessage(content=user_query)
+        result = structured_llm.invoke(
+            [SystemMessage(content=USER_INPUT_PROMPT + suggestions_note(state)), *history, latest]
+        )
+        # An old message must not set a preference, so any found is re-read from the latest one alone.
+        preferences = result
+        if history and (result.dietary_preference or result.allergens is not None or result.allergies_unnamed):
+            preferences = structured_llm.invoke([SystemMessage(content=USER_INPUT_PROMPT), latest])
 
-        if result.allergy_status == "none":
-            allergy_status = "none"
-            allergens = []
-            allergens_confirmed = True
-            allergens_asked = True
+        stated_allergens = preferences.allergens
+        if preferences.allergies_unnamed and not stated_allergens:
+            # "I have allergies" is not "no allergies": wait until they are named.
+            stated_allergens = None
+        updates.update(apply_preferences(
+            {**state, **updates},
+            None if chosen.get("dietary") is not None else preferences.dietary_preference,
+            None if chosen.get("allergens") is not None else stated_allergens,
+        ))
 
-        elif result.allergy_status == "has_allergies":
-            allergy_status = "has_allergies"
-            allergens_confirmed = True
-            allergens_asked = True
-
-            if result.allergens is not None:
-                allergens = list(
-                    dict.fromkeys(allergens + result.allergens)
-                )
-
-        # Sensible defaults mean recommendations are never blocked
-        return {
+        cheaper = result.wants_cheaper
+        updates.update({
             "intent": result.intent,
-            "dietary_preference": dietary,
-            "allergy_status": allergy_status,
-            "allergens": allergens,
-            "allergens_confirmed": allergens_confirmed,
-            "dietary_asked": dietary_asked,
-            "allergens_asked": allergens_asked,
-            "preferences_complete": True,
-        }
+            "allergies_unnamed": bool(preferences.allergies_unnamed) and chosen.get("allergens") is None,
+            "asks_price": result.asks_price and not cheaper,
+            "asks_allergens": result.asks_allergens and not cheaper,
+            "asks_details": result.asks_details and not cheaper,
+            "wants_cheaper": cheaper,
+            "cart_actions": [a.model_dump() for a in result.cart_actions],
+            # Without history the customer's own words are already complete.
+            "search_query": result.search_query.strip() if history else "",
+            "cafe_topics": result.cafe_topics,
+            "asked_dishes": result.asked_dishes,
+            "asked_allergens": result.asked_allergens,
+        })
+        return updates
 
     return process_user_input
 
 
 # --------------------------------------------------
-# Clarification node
+# Clarification and allergy questions
 # --------------------------------------------------
 
 def ask_clarification(state: AgentState) -> dict[str, Any]:
-    # General clarification node that never forces dietary or allergy questions
-    response = "I'm here to help! What can I get for you today, or would you like to hear about our favorites?"
+    # General clarification that never forces dietary or allergy questions.
+    return {"response": "I'm here to help! What can I get for you today, or would you like to hear about our favorites?"}
 
+
+def ask_allergens(state: AgentState) -> dict[str, Any]:
+    """Ask which specific allergens the customer has when none were named."""
     return {
-        "response": response,
-        "messages": [AIMessage(content=response)],
+        "response": (
+            "Of course — I want to keep your order safe. "
+            "Which specific allergens should I avoid for you (for example: milk/dairy, gluten, peanuts, tree nuts, egg, soy)?"
+        ),
+        "options": allergy_question(),
     }
+
 
 # --------------------------------------------------
 # Menu retrieval node
 # --------------------------------------------------
 
-def build_retrieval_node(
-    retrieval_fn: Callable[
-        ...,
-        list[dict],
-    ],
-):
+def build_retrieval_node(retrieval_fn: Callable[..., list[dict]]):
 
     def retrieve_menu(state: AgentState) -> dict[str, Any]:
-        # Default safely to no-preference so customer requests (like "pizza") are never blocked
-        dietary = state.get("dietary_preference", DEFAULT_DIETARY_PREFERENCE)
-        allergy_status = state.get("allergy_status", DEFAULT_ALLERGY_STATUS)
-        allergens = state.get("allergens", DEFAULT_ALLERGENS)
-        cafe_id = state.get("cafe_id", "")
-
-        # Map "unknown" allergy status to "none" for retrieval filtering so no exclusion filter is applied
-        effective_allergy_status = "none" if allergy_status == "unknown" else allergy_status
+        ceiling = price_ceiling(state) if state.get("wants_cheaper") else None
+        limits = {} if ceiling is None else {"max_price": ceiling}
 
         items = retrieval_fn(
-            dietary,
-            effective_allergy_status,
-            allergens,
-            state.get("user_query", ""),
-            cafe_id=cafe_id,
+            dietary_preference=state.get("dietary_preference", "no_preference"),
+            allergens=state.get("allergens", []),
+            query=state.get("search_query") or state.get("user_query", ""),
+            cafe_id=state.get("cafe_id", ""),
+            **limits,
         )
 
-        return {
-            "retrieved_items": items,
-        }
+        found = {"retrieved_items": items, "price_limited": ceiling is not None}
+        # A search with no results keeps the earlier list to refer back to.
+        if items:
+            found["last_suggested"] = [{"id": i.get("id"), "name": i["name"]} for i in items]
+        return found
 
     return retrieve_menu
 
@@ -131,96 +198,142 @@ def build_retrieval_node(
 
 def build_response_generation_node(llm):
 
+    reply_llm = llm.with_structured_output(ChatReply)
+
     def generate_response(state: AgentState) -> dict[str, Any]:
 
         intent = state.get("intent", "unclear")
         dietary_asked = state.get("dietary_asked", False)
         options = None
+        cheaper_search = state.get("wants_cheaper") and state.get("price_limited")
 
-        # Cart functionality is not connected yet.
-        if intent == "cart_action":
-            response_text = (
-                "I can help with cart operations once that functionality is available. I haven't made any changes to your cart."
-            )
-
-        else:
-            retrieved = state.get("retrieved_items", []) or []
-            menu_context = json.dumps(
-                retrieved,
-                ensure_ascii=False,
-                default=str,
-            )
-
-            user_query = state.get("user_query", "")
-
-            # Dietary JIT: only ask if cafe-scoped candidates have >1 confirmed diet_label.
-            candidate_diets = {
-                item.get("diet_label")
-                for item in retrieved
-                if item.get("diet_label") in ("veg", "non_veg", "egg")
+        if cheaper_search and not state.get("retrieved_items"):
+            return {
+                "response": (
+                    "I couldn't find anything cheaper than that to suit you. "
+                    "Want to try a different kind of dish?"
+                ),
+                "dietary_asked": dietary_asked,
             }
 
-            ask_dietary = (
-                state.get("dietary_preference", "no-preference") == "no-preference"
-                and not dietary_asked
-                and len(candidate_diets) > 1
+        retrieved = state.get("retrieved_items", []) or []
+        searched = intent in ("recommendation", "menu_question") or bool(state.get("wants_cheaper"))
+        if searched:
+            menu_context = json.dumps(retrieved, ensure_ascii=False, default=str)
+        else:
+            # An empty list reads as "nothing matched", and the model would tell the customer so.
+            menu_context = (
+                "(No menu search was run for this message. Do not name any dish and do not say whether "
+                "dishes match; just respond to what the customer said and invite them to ask for something.)"
             )
+        user_query = state.get("user_query", "")
+        dietary_preference = state.get("dietary_preference", "no_preference")
+        allergens = state.get("allergens", [])
 
-            jit_instruction = ""
-            if ask_dietary:
-                dietary_asked = True
-                jit_instruction = (
-                    "\n\nInstruction: Candidate dishes exist in multiple dietary variants (both veg and non-veg). "
-                    "Warmly ask whether they prefer veg, non-veg, or egg."
-                )
-                options = {
-                    "key": "dietary",
-                    "type": "single_select",
-                    "options": [
-                        {"label": "Vegetarian", "value": "veg"},
-                        {"label": "Non-Vegetarian", "value": "non-veg"},
-                        {"label": "Egg", "value": "egg"},
-                        {"label": "No Preference", "value": "no-preference"},
-                    ],
-                }
-
-            system_prompt = build_response_system_prompt(
-                cafe_name=state.get("cafe_name") or "our cafe",
-                cafe_tagline=state.get("cafe_tagline"),
-                cafe_cuisine=state.get("cafe_cuisine"),
-            )
-
-            response = llm.invoke([
-                SystemMessage(content=system_prompt),
-                HumanMessage(
-                    content=(
-                        f"Customer query:\n{user_query}\n\n"
-                        f"Customer intent: {intent}\n\n"
-                        f"Retrieved menu items:\n{menu_context}\n\n"
-                        f"Dietary preference: "
-                        f"{state.get('dietary_preference')}\n"
-                        f"Allergy status: "
-                        f"{state.get('allergy_status')}\n"
-                        f"Allergens: "
-                        f"{state.get('allergens', [])}"
-                        f"{jit_instruction}"
-                    )
-                ),
-            ])
-
-            response_text = response.content
-
-            if not isinstance(response_text, str):
-                response_text = str(response_text)
-
-        result_payload = {
-            "response": response_text,
-            "messages": [AIMessage(content=response_text)],
-            "dietary_asked": dietary_asked,
+        # Ask about diet only when candidates really differ, and never twice.
+        candidate_diets = {
+            item.get("diet_label")
+            for item in retrieved
+            if item.get("diet_label") in ("veg", "non_veg", "egg")
         }
-        if options is not None:
-            result_payload["options"] = options
+        ask_dietary = dietary_preference == "no_preference" and not dietary_asked and len(candidate_diets) > 1
 
-        return result_payload
+        price_note = (
+            "\n\nThe system has checked that these items cost less than what the customer was comparing with."
+            if cheaper_search else ""
+        )
+
+        jit_instruction = ""
+        if ask_dietary:
+            dietary_asked = True
+            jit_instruction = (
+                "\n\nInstruction: Candidate dishes exist in multiple dietary variants (both veg and non-veg). "
+                "Warmly ask whether they prefer veg, non-veg, or egg."
+            )
+            options = option_group("dietary", "single_select", DIETARY_QUESTION_OPTIONS)
+
+        system_prompt = build_response_system_prompt(
+            cafe_name=state.get("cafe_name") or "our cafe",
+            cafe_tagline=state.get("cafe_tagline"),
+            cafe_cuisine=state.get("cafe_cuisine"),
+        )
+
+        messages = [
+            SystemMessage(content=system_prompt),
+            *recent_history(state),
+            HumanMessage(
+                content=(
+                    f"Customer query:\n{user_query}\n\n"
+                    f"Customer intent: {intent}\n\n"
+                    f"Retrieved menu items:\n{menu_context}\n\n"
+                    f"Dietary preference: {dietary_preference}\n"
+                    f"Declared allergens: {', '.join(allergens) if allergens else 'none declared'}"
+                    f"{price_note}"
+                    f"{jit_instruction}"
+                )
+            ),
+        ]
+
+        response_text = _checked_reply(reply_llm, messages, state) or build_fallback_reply(
+            intent=intent,
+            retrieved_items=retrieved,
+            cafe_menu=state.get("cafe_menu", []) or [],
+            cafe_name=state.get("cafe_name") or "our cafe",
+            has_allergies=bool(allergens),
+            ask_dietary=ask_dietary,
+        )
+
+        return {
+            "response": response_text,
+            "dietary_asked": dietary_asked,
+            "options": options,
+        }
 
     return generate_response
+
+
+# --------------------------------------------------
+# Follow-up node: allergy question and cart allergen warnings
+# --------------------------------------------------
+
+def add_follow_ups(state: AgentState) -> dict[str, Any]:
+    text = state.get("response", "")
+    options = state.get("options")
+    cart_lines = state.get("cart_lines") or []
+    updates: dict[str, Any] = {}
+
+    # Ask about allergies once, after the first item lands in the cart, unless another question is pending.
+    if options is None and cart_lines and not state.get("allergens_asked", False):
+        options = allergy_question()
+        updates["allergens_asked"] = True
+
+    declared = state.get("allergens") or []
+    avoid = avoid_set(declared)
+    conflicts, unspecified = [], []
+    # Repeat the cart notes only when the cart or the allergies are what this message is about.
+    chosen = state.get("selected_options") or {}
+    show_cart_notes = (
+        state.get("intent") in ("cart_action", "preference_only")
+        or chosen.get("allergens") is not None
+    )
+    for line in cart_lines if show_cart_notes else []:
+        overlap = canonical_allergens(line.get("allergens")) & avoid
+        if overlap:
+            conflicts.append(f"{line['name']} ({', '.join(sorted(overlap))})")
+        elif declared and not line.get("allergens"):
+            # Blank allergens means not specified, never allergen-free.
+            unspecified.append(line["name"])
+    if conflicts:
+        text += f"\n\n⚠️ Note: Item in your cart contains an ingredient you reported: {'; '.join(conflicts)}."
+    if unspecified:
+        text += (
+            f"\n\n⚠️ Note: Allergens are not specified for {', '.join(unspecified)} — "
+            "please confirm with our staff."
+        )
+
+    return {
+        **updates,
+        "response": text,
+        "messages": [AIMessage(content=text)],
+        "options": options,
+    }

@@ -11,7 +11,8 @@ class Settings(BaseSettings):
     # Application settings
     APP_NAME: str = "Cafe Chatbot"
     APP_ENV: str = "development"
-    DEBUG: bool = True
+    DEBUG: bool = False
+    SQL_ECHO: bool = False
     LOG_LEVEL: str = "INFO"
 
     DATABASE_URL: str
@@ -20,11 +21,18 @@ class Settings(BaseSettings):
 
     # API configuration
     MAX_MESSAGE_LENGTH: int = 500
+    # Earlier messages sent to the model with each new one; 0 turns memory off.
+    CHAT_HISTORY_LIMIT: int = 8
     CART_MAX_QUANTITY: int = 10
 
-    # Rate limiting configuration
+    # Rate limiting configuration (in-memory; assumes a single worker process)
     CHAT_RATE_LIMIT: str = "10/minute"
-    SESSION_RATE_LIMIT: str = "5/minute"
+    CHAT_IP_RATE_LIMIT: str = "120/minute"
+    SESSION_RATE_LIMIT: str = "30/minute"
+    CART_RATE_LIMIT: str = "30/minute"
+    CART_IP_RATE_LIMIT: str = "180/minute"
+    ORDER_RATE_LIMIT: str = "20/minute"
+    STAFF_LOGIN_RATE_LIMIT: str = "5/minute"
 
     # Session and order lifecycle configuration
     SESSION_IDLE_TTL_MINUTES: int = 120
@@ -32,6 +40,9 @@ class Settings(BaseSettings):
     
     # Data retention
     RETENTION_DAYS: int = 30
+
+    # Retrieval configuration
+    RETRIEVAL_TOP_K: int = 5
 
     # Embedding configuration
     EMBEDDING_PROVIDER: str 
@@ -44,11 +55,12 @@ class Settings(BaseSettings):
     # LLM router configuration
     LLM_MODELS_CONFIG: str = "app/config/llm_models.yaml"
     LLM_TEMPERATURE: float = 0.0
-    LLM_MAX_RETRIES: int = 2
+    LLM_TIMEOUT_SECONDS: float = 15.0
     PRIMARY_LLM_PROVIDER: str = "groq"
     GROQ_API_KEY: str | None = None
-    STAFF_API_KEY: str | None = None
-    JWT_SECRET_KEY: str = "dev-staff-jwt-secret-change-in-prod"
+
+    # Staff authentication (staff login is disabled until a strong secret is set)
+    JWT_SECRET_KEY: str | None = None
     JWT_EXPIRE_MINUTES: int = 480
 
     # Pydantic settings configuration

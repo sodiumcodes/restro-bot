@@ -1,3 +1,9 @@
+import pytest
+
+# Mark as e2e so plain `pytest` skips this DB-truncating test.
+pytestmark = pytest.mark.e2e
+
+
 def test_model_fallback_records_log_row(monkeypatch, db_session):
     from app.llm import llm_router
     from app.database import connection

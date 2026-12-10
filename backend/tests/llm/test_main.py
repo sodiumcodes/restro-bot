@@ -40,8 +40,8 @@ def test_lifespan_initializes_and_closes_resources(monkeypatch):
 
         # Entering the block runs the startup code; leaving it runs the shutdown code
         async with main.lifespan(app):
-            # While the app is "running", all three resources should be stored on app.state
-            assert app.state.llm is fake_llm
+            # While the app is "running", the retriever and graph are stored on app.state (the LLM lives inside the graph)
+            assert not hasattr(app.state, "llm")
             assert app.state.menu_retriever is fake_retriever
             assert app.state.graph is fake_graph
 

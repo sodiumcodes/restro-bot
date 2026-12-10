@@ -6,6 +6,8 @@ Each `.xlsx` in `data/` contains `Cafe`, `Menu`, and `Column Guide` (ignored):
 
 **`Cafe` sheet:** `cafe_id`, `cafe_name`, `tagline`, `cuisine`, `location` (1 row per file).
 
+Optional `Cafe` columns, stored together in `cafes.info`: `opening_hours`, `wifi` (`yes` / `no`), `parking`, `restroom`, `charging_points`, `seating`, `payment_methods`. A blank or absent column means "not listed". The Wi-Fi password is never stored. Re-ingesting replaces `cafes.info` with what the sheet says. `location` is stored but the bot does not state it.
+
 **`Menu` sheet:**
 
 | Column | Required | Notes |
@@ -37,6 +39,7 @@ CREATE TABLE cafes (
   tagline     TEXT,
   cuisine     TEXT,
   location    TEXT,
+  info        JSONB,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -73,12 +76,18 @@ CREATE TABLE menu_embeddings (
   item_id        INT PRIMARY KEY REFERENCES menu_items(id) ON DELETE CASCADE,
   embedded_text  TEXT NOT NULL,
   model          TEXT NOT NULL,
-  embedding      vector(384) NOT NULL          -- dimension must match EMBEDDING_DIM
+  embedding      vector(2048) NOT NULL         -- dimension must match EMBEDDING_DIM
 );
-CREATE INDEX ON menu_embeddings USING hnsw (embedding vector_cosine_ops);
+-- HNSW supports at most 2000 dimensions for vector, so the index casts to halfvec.
+CREATE INDEX ix_menu_embeddings_hnsw ON menu_embeddings
+  USING hnsw ((embedding::halfvec(2048)) halfvec_cosine_ops);
 
 CREATE TABLE sessions (
   id           UUID PRIMARY KEY,
+  cafe_id      TEXT NOT NULL REFERENCES cafes(cafe_id),
+  status       VARCHAR(20) NOT NULL DEFAULT 'active'
+               CHECK (status IN ('active','completed','closed','expired')),
+  preferences  JSONB,                          -- dietary_preference, allergens, dietary_asked, allergens_asked
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_active  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -93,34 +102,39 @@ CREATE TABLE chat_messages (
 
 CREATE TABLE carts (
   session_id  UUID PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-  state       JSONB NOT NULL,      -- LangGraph state incl. cart lines
+  state       JSONB NOT NULL,      -- {"lines": [{item_id, quantity, special_request}]}
   version     BIGINT NOT NULL DEFAULT 1, -- incremented on every successful cart mutation
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE orders (
   id            SERIAL PRIMARY KEY,
-  session_id    UUID NOT NULL REFERENCES sessions(id),
+  session_id    UUID REFERENCES sessions(id) ON DELETE SET NULL,
+  cafe_id       TEXT REFERENCES cafes(cafe_id) ON DELETE SET NULL,
+  cafe_name     TEXT,              -- snapshot
+  access_token  TEXT NOT NULL,     -- customer reads/cancels the order with it (X-Order-Token)
   order_type    TEXT NOT NULL CHECK (order_type IN ('dine_in','takeaway')),
   table_number  TEXT,              -- required for dine_in
   contact       TEXT,              -- name or phone, required for takeaway
   status        TEXT NOT NULL DEFAULT 'placed'
-                CHECK (status IN ('placed','preparing','ready','completed')),
-  total_amount  NUMERIC(10,2) NOT NULL,
+                CHECK (status IN ('placed','preparing','ready','completed','cancelled')),
+  total_amount  NUMERIC(10,2) NOT NULL CHECK (total_amount >= 0),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((order_type = 'dine_in' AND table_number IS NOT NULL)
-      OR (order_type = 'takeaway' AND contact IS NOT NULL))
+  cancelled_at  TIMESTAMPTZ,
+  CHECK ((order_type = 'dine_in' AND table_number IS NOT NULL AND contact IS NULL)
+      OR (order_type = 'takeaway' AND contact IS NOT NULL AND table_number IS NULL))
 );
 
 -- One successful order per idempotency key within a customer session.
 CREATE TABLE order_idempotency (
-  session_id       UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  id               BIGSERIAL PRIMARY KEY,
+  session_id       UUID NOT NULL REFERENCES sessions(id),
   idempotency_key  TEXT NOT NULL,
   request_hash     TEXT NOT NULL, -- detects key reuse with a different request
-  order_id         INT NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
-  response         JSONB NOT NULL, -- response returned for safe retries
+  order_id         INT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (session_id, idempotency_key)
+  UNIQUE (session_id, idempotency_key),
+  UNIQUE (order_id)
 );
 
 CREATE TABLE order_items (
@@ -145,11 +159,12 @@ CREATE TABLE llm_fallback_log (
 
 ## 4. Notes
 
-- **Re-embedding:** compare `content_hash` of (name, category, description, allergens). Changing `is_available`, `price`, `image_url`, or `diet_label` never triggers re-embedding.
+- **Re-embedding:** compare `content_hash` of (name, category, description, allergens). Changing `is_available`, `price`, `image_url`, or `diet_label` never triggers re-embedding. After a staff update (`updated_at` differs from `created_at`) a background task re-embeds the item if its embedding is missing or out of date; the old embedding stays until the new one is saved. Once the check succeeds, `created_at` is set equal to `updated_at`, so on `menu_items` it marks the last checked update rather than when the item was first added; a failed check leaves them different. Ingestion keeps old embeddings and reports how many items need `generate_embeddings`.
 - **Snapshots:** `order_items` stores name and price at order time, so later menu edits don't alter past orders.
 - **Totals:** `line_total = unit_price * quantity` and `total_amount = sum(line_total)`, computed in Python from DB prices.
-- **Cart concurrency:** every successful cart mutation increments `carts.version`. The API requires `expected_version` and performs a conditional update (`WHERE session_id = ... AND version = expected_version`) in a transaction. A zero-row update means the client is stale and receives `409` with the latest cart. This is optimistic concurrency control; no distributed lock is required for v1.
-- **Order idempotency:** the unique `(session_id, idempotency_key)` constraint prevents duplicate successful orders. Store a hash of the normalized request and the original response; same key + same request returns the original result, while same key + different request returns `409`. Insert the order, order items, and idempotency record in one transaction.
-- **Retention:** default to 30 days for chat messages and customer contact details. A scheduled cleanup job deletes expired `chat_messages` and clears/anonymizes `orders.contact` after 30 days; retain non-identifying order/item records for cafe operations. Make the duration configurable and document any exception before launch.
-- **Embedding dimension:** changing embedding models requires altering the vector column and re-embedding everything.
-- **HNSW:** the index is an implementation choice, not a requirement. Benchmark query latency and result quality against exact vector search using a representative menu before launch; for a few hundred items, exact search may be adequate.
+- **Cart concurrency:** every successful cart mutation increments `carts.version`. The API requires `expected_version`; in a transaction the cart row is locked (`FOR UPDATE`) and the version compared. A mismatch means the client is stale and receives `409` with the latest cart. The cart row is created on first use with `INSERT ... ON CONFLICT DO NOTHING`.
+- **Order idempotency:** the unique `(session_id, idempotency_key)` constraint prevents duplicate successful orders. A hash of the normalized request is stored; same key + same request rebuilds the response from the stored order, while same key + different request returns `409`. The order, order items, idempotency record, emptied cart and `completed` session status are written in one transaction.
+- **Retention:** `RETENTION_DAYS` (default 30). `scripts/cleanup_retention.py` deletes older `chat_messages` and `llm_fallback_log` rows, deletes older sessions that never placed an order (with their carts), clears `orders.contact`, and clears `sessions.preferences` (allergy and diet answers) once a session has been idle for the period. Order and order-item records are kept. Run it on a schedule; document any exception before launch.
+- **Embedding dimension:** `EMBEDDING_DIM` is 2048. Changing embedding models requires altering the vector column and index and re-embedding everything.
+- **Embedded text:** `Name: … / Category: … / Description: … / Allergens: …`, built by `menu_service.build_embedding_text`; blank optional values are written as "Not specified".
+- **HNSW:** the index is an implementation choice, not a requirement. Queries set `hnsw.iterative_scan = strict_order` so the cafe, availability, diet and allergen filters never shrink the result below `RETRIEVAL_TOP_K`. Benchmark against exact vector search on a representative menu before launch; for a few hundred items, exact search may be adequate.

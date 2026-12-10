@@ -7,7 +7,9 @@ from uuid import uuid4
 import pandas as pd
 import pytest
 from app.database.models import Cart, ChatSession, MenuItem
+from app.llm.models import ChatReply
 from app.llm.nodes.user_input_node import build_response_generation_node
+from app.errors.cart_error import CartValidationError
 from app.services import cart_service
 from app.services.diet_inference import DietBatchResponse, DietItemClassification, infer_diet_batch
 from app.services.menu_ingestion import parse_cafe_workbook
@@ -77,17 +79,17 @@ def test_cross_cafe_cart_rejection():
         if model is MenuItem else Cart(session_id=sid, state={"lines": []}, version=1)
     )
     db.execute.return_value.scalar_one_or_none.return_value = ChatSession(id=sid, cafe_id="CAFE001", status="active", last_active=datetime.now(timezone.utc))
-    with pytest.raises(cart_service.MenuItemError, match="does not belong to this cafe"):
+    with pytest.raises(CartValidationError, match="does not belong to this cafe"):
         cart_service.add_item(db, sid, item_id=10, quantity=1, special_request=None, expected_version=1)
 
 
 def test_jit_dietary_question_only_when_labels_differ():
     fake_llm = MagicMock()
-    fake_llm.invoke.return_value = MagicMock(content="Here are some options.")
+    fake_llm.with_structured_output.return_value.invoke.return_value = ChatReply(reply="Here are some options.")
     node = build_response_generation_node(fake_llm)
 
     all_veg = node({"user_query": "idli", "intent": "recommendation", "cafe_name": "Filter & Flame", "retrieved_items": [{"name": "Idli", "diet_label": "veg"}, {"name": "Dosa", "diet_label": "veg"}]})
-    assert "options" not in all_veg
+    assert all_veg["options"] is None
 
     mixed = node({"user_query": "mains", "intent": "recommendation", "cafe_name": "Juniper", "retrieved_items": [{"name": "Idli", "diet_label": "veg"}, {"name": "Chicken", "diet_label": "non_veg"}]})
     assert mixed["options"]["key"] == "dietary"
@@ -129,3 +131,28 @@ def test_ingest_idempotent_missing_unavailable_and_same_name_two_cafes(tmp_path:
     cafe2, items2, _ = parse_cafe_workbook(c2_xlsx)
     assert cafe2["cafe_id"] == "CAFE002" and items2[0]["name"] == "Filter Coffee"
 
+
+def test_ingest_keeps_the_old_embedding_when_dish_text_changes(tmp_path: Path):
+    from scripts.ingest_menu import ingest_file
+    from app.database.models import Cafe
+    from app.database.models.menu import MenuEmbedding
+
+    xlsx = tmp_path / "c1.xlsx"
+    _write_xlsx(
+        xlsx,
+        [{"cafe_id": "CAFE001", "cafe_name": "Juniper", "tagline": "", "cuisine": "", "location": ""}],
+        [{"cafe_id": "CAFE001", "cafe_name": "Juniper", "name": "Filter Coffee", "description": "New roast", "price": 90, "category": "Drinks", "allergens": "Milk", "is_available": True, "url": ""}],
+    )
+    coffee = MenuItem(cafe_id="CAFE001", name="Filter Coffee", description="Hot coffee", price=Decimal("90"),
+                      category="Drinks", allergens=["milk"], is_available=True, content_hash="old")
+    coffee.embedding = MenuEmbedding(embedded_text="old", model="m", embedding=[0.1])
+    db = MagicMock()
+    db.get.return_value = Cafe(cafe_id="CAFE001", name="Juniper")
+    db.scalars.return_value.all.return_value = [coffee]
+    db.execute.return_value.all.return_value = [(coffee, coffee.embedding)]
+
+    stats = ingest_file(xlsx, db, llm=None, dry_run=False)
+
+    # Deleting it would hide the dish from search until embeddings are regenerated.
+    db.delete.assert_not_called()
+    assert stats["needs_embedding"] == 1

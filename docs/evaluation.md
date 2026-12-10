@@ -2,7 +2,9 @@
 
 Goal: catch regressions in retrieval, ordering correctness, safety, and guardrails cheaply and repeatably.
 
-## 1. Test set
+## 1. Test set (planned)
+
+Status: not built yet. Today the automated coverage is the unit and e2e test suites in section 6. The conversation set below is planned.
 
 30 to 50 scripted conversations stored in `backend/tests/eval/conversations.yaml`, each with turns and expected outcomes. Use a fixed test menu (`data/test_menu.xlsx`) including some items with missing optional fields and some unavailable items.
 
@@ -60,7 +62,7 @@ Goal: catch regressions in retrieval, ordering correctness, safety, and guardrai
 
 1. Run the deterministic suite in CI on every commit.
 2. Run the full conversation set before each release, and whenever the prompt, model list, embedding model, or menu schema changes.
-3. Record results with date and model versions in `docs/eval-results/` (or CI artifacts).
+3. Once the conversation set exists, record results with date and model versions in `docs/eval-results/` (or CI artifacts).
 4. Add a new test for every bug found in production.
 
 ## 5. Manual checks before going live
@@ -83,7 +85,7 @@ python -m pytest -m "not e2e"
 ```
 
 ### End-to-End & Integration Tests
-Run end-to-end customer flow, concurrency, conversation, and security tests against the test PostgreSQL database:
+Run end-to-end customer flow, concurrency, conversation, and security tests against the test PostgreSQL database. They are skipped unless `TEST_DATABASE_URL` is set and its database name ends in `_test`; the test database must be migrated (`alembic upgrade head`):
 ```bash
 cd backend
 python -m pytest -m e2e

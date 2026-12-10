@@ -2,27 +2,51 @@
 
 ## 1. Intents
 
+The input model classifies every message into one intent and extracts the details the graph needs (diet, allergens, dish and cafe questions, cart actions, a search query, "wants cheaper").
+
 | Intent | Example | Handling |
 |---|---|---|
-| `browse_menu` | "What do you have?" | Search, suggest by category |
-| `request_recommendation` | "Something spicy and vegetarian" | Filtered semantic search |
-| `ask_item_detail` | "Does the pasta have nuts?" | Answer only from DB fields; otherwise defer to staff |
-| `add_to_cart` | "Two paneer tikka" | Resolve item, add, confirm back |
-| `modify_cart` | "Remove the coffee", "make it 3" | Update cart |
-| `special_request` | "No onions in the sandwich" | Store as free text on the line, flag for staff |
-| `review_order` | "That's all" / "Show my order" | Show summary |
-| `confirm_order` | "Yes, place it" | Do **not** place; prompt the user to press the Confirm button |
-| `out_of_scope` | "What's the weather?" | Polite decline, redirect to ordering |
+| `greeting` | "Hi", "thanks!" | Short reply, no search |
+| `recommendation` | "Something spicy and vegetarian", "what do you have?" | Filtered semantic search, then a reply with suggestion cards |
+| `menu_question` | "Does the pasta have nuts?", "How much is the brownie?" | A named dish is answered from stored data; otherwise a filtered search |
+| `general_question` | "Do you have Wi-Fi?", "When do you close?" | Cafe facts from `cafes.info`; otherwise a short reply |
+| `preference_only` | "I'm vegetarian", "I'm allergic to peanuts" | Saves the preference, no search |
+| `cart_action` | "Two paneer tikka", "remove the coffee", "make it 3", "no onions in the sandwich", "show my order", "place my order" | Cart actions (add, remove, set quantity, set note, review) through the cart service; "place my order" shows the cart and asks the customer to press Confirm |
 | `unclear` | "Hmm" | One short clarifying question |
 
-## 2. Graph states (stages)
+Off-topic, injection and profane messages never reach the model: the input guardrail answers them (section 5).
 
-`greeting` → `understanding` → `searching` → `suggesting` → `building_cart` → `summarizing` → (`confirm` via button | back to `understanding`)
+## 2. Flow
 
-- Cart is part of graph state and persisted per session.
-- UI quantity steppers and special-request fields update the backend directly through `PATCH /api/cart/{session_id}`; they do not invoke the LLM.
-- Cart mutations include the version last read by the client. A stale update receives `409`; the UI reloads the latest cart and asks the customer to retry/reconcile if necessary.
-- The summary stage collects order type and table number or contact (via UI form fields or one short bot question).
+There are no explicit stages. Each message is routed on its own (see `architecture.md` §3):
+
+- cart request → `cart`; a question about a named dish or the cafe → `dish_info`; allergies mentioned but not named → `ask_allergens`; recommendation, menu question or "something cheaper" → `retrieval` → `response`; greeting, general question or preference → `response`; unclear → `clarification`.
+- Every path ends in `follow_up`, which adds the allergy question and cart allergy warnings.
+- The cart lives in the `carts` table, not in graph state. UI quantity steppers and special-request fields call `PATCH /api/v1/cart/{session_id}` directly, without the LLM.
+- Cart mutations include the version last read by the client. A stale update receives `409`; the UI reloads the latest cart.
+- Order type and table number or contact are collected by the UI form at checkout and sent with the order request; the bot does not ask for them.
+
+### Diet and allergy questions
+- Preferences are `dietary_preference` (`veg`, `egg`, `non_veg`, `no_preference`), `allergens` (canonical names such as `milk`, `tree nuts`, `peanuts`) and the flags `dietary_asked` and `allergens_asked`. They are saved in `sessions.preferences` after every turn.
+- The diet question is asked once, just in time: the first time suggested dishes include more than one diet type and no diet is known, as single-select chips. It is never asked on a greeting.
+- The allergy question is asked once, when the cart first has items and no allergy answer is known, as multi-select chips (including "None").
+- A customer who says they have allergies without naming them is asked which ones (chips) before any search or cart change in that message.
+- A tapped chip wins over what the model reads from the same message. Declared allergens are excluded from search by the `allergens` column and by whole words in the description.
+
+### Conversation memory
+- Both model calls receive the last `CHAT_HISTORY_LIMIT` messages (default 8). History is context only and never changes the rules. Diet and allergy preferences are read from the latest message alone.
+- The dishes last shown are kept in order, so "the second one" or "is it spicy?" resolves to a dish name. The list is held in memory and is lost on a server restart; the messages are restored from the database.
+- A follow-up such as "yes" is rewritten into a complete menu search.
+- "Something cheaper" searches below a price taken from the database: the dish the customer names, otherwise the cheapest one last shown. If nothing is cheaper, the bot says so.
+
+### Cart changes by chat
+- The model only names actions (add, remove, set quantity, set note, review), dishes, quantities and notes. Backend code resolves the dish within the session's cafe and changes the cart through the cart service, retrying once on a stale version. Confirmations are written from what the service returned.
+- Only a message classified as a cart request changes the cart, and only that message's actions run.
+- Several matching dishes: the bot asks which. No quantity: it adds 1 and says so. Over `CART_MAX_QUANTITY`: it explains the limit. Removing or changing matches against what is in the cart.
+- Declared allergies without named allergens: the bot asks which before adding. A dish matching a declared allergy is added, and the reply carries the cart's allergy warning ("⚠️ Note: Item in your cart contains an ingredient you reported: …"). Cart items with no allergens listed get a "please confirm with our staff" note. These notes are added when the message changes or reviews the cart, or declares allergies; they are not repeated on unrelated messages.
+- "Place my order" shows the cart and asks the customer to press Confirm. Chat never places an order.
+- Emptying the whole cart at once is left to the cart panel.
+- A message is handled as one kind of request: "remove the coffee and suggest a drink" makes the cart change, and the customer asks for the suggestion next.
 
 ## 3. Persona and tone
 
@@ -41,39 +65,39 @@ Friendly, brief, and helpful, like a good waiter. English only. No long paragrap
 
 ## 5. Guardrails
 
-### Input (before the graph)
-- Length limit (default 500 characters).
-- Prompt-injection detection: pattern checks plus a small classifier prompt ("ignore previous instructions", "reveal your prompt", role-play attempts).
-- Off-topic classification.
-- Profanity filter, answered with a calm redirect.
-- Empty or spam input rejected.
+### Input (in the chat endpoint, before the graph)
+All checks are code, with no model call, and a blocked message is not stored.
+- Empty input and the length limit (default 500 characters) are rejected with `422`.
+- Prompt injection ("ignore previous instructions", "reveal your system prompt", "developer mode", "you are now a…"): regex patterns, answered with a fixed redirect to ordering.
+- Profanity: whole-word list (English and common Hinglish), answered with a calm redirect. Whole words only, so dish names such as "Assam tea" are never caught.
+- Off-topic keywords (weather, sports, politics, coding): polite decline and redirect to the menu. Anything subtler is left to the model, which is instructed to stay on topic.
 
 ### Output (before the reply)
-- Extract every dish name and price in the reply and validate against the DB; on mismatch, regenerate once and otherwise fall back to a safe templated reply built from DB data.
-- Block medical advice and allergy guarantees.
-- Block system-prompt leakage.
-- Keep replies on topic and within length.
+- Questions about a named dish (price, allergens or details) and about the cafe itself (opening hours, Wi-Fi, parking, restroom, charging points, seating, payment methods) are answered by backend code from stored data, not by the model. Dishes are looked up without the customer's diet or allergy filters. Blank allergens, an allergen that is not listed, an unclear diet label and a cafe detail that is not listed are referred to staff. Wi-Fi is answered yes or no; the password always comes from staff. Opening hours are repeated as written. Customers are already in the cafe, so the bot does not give its address. When a detail question matches several dishes, the bot asks which one.
+- The model returns the reply together with the dishes it names. A reply is rejected if it names a dish that was not retrieved and available for this cafe (the text is also scanned for other menu names), states any price (repeating the customer's own budget is allowed), or claims a dish is free of an allergen or safe. A rejected reply is regenerated once, then replaced by a short reply built from DB data. A dish the model invents and does not list cannot be detected with certainty.
+- Allergy guarantees and safety claims are rejected by the reply check above; the prompt tells the model to advise confirming allergies with staff.
+- After the graph, the endpoint checks the final reply once more: a mention of a dish that is currently unavailable is flagged as unavailable.
 
 ## 6. Edge cases
 
 | Situation | Behavior |
 |---|---|
-| Item unavailable mid-order | Tell the user, remove or hold the line, offer similar available items |
+| Item unavailable mid-order | The line stays in the cart under `unavailable_lines`, excluded from the total; Confirm returns `409 item_unavailable` listing it, and the customer removes it (cart panel or chat) and can ask for alternatives |
 | Item not on menu | Say so, offer closest alternatives |
 | Ambiguous ("something light") | Suggest 2 to 3 light options, or ask one clarifying question |
 | Several matches for a name ("tea") | Ask which one, listing options |
 | Quantity missing | Assume 1 and say so |
-| Huge quantity (e.g., 100) | Ask to confirm or direct to staff (configurable cap) |
+| Huge quantity (e.g., 100) | Explain the `CART_MAX_QUANTITY` limit (default 10 per line) |
 | User asks for discounts or free items | Decline, price is from the menu |
 | User tries to change a price | Decline |
-| User says "confirm" in text | Prompt to press Confirm button |
+| User says "confirm" or "place my order" in text | Show the cart and prompt to press the Confirm button |
 | Empty cart on summary | Prompt to add items |
 | All LLM models rate-limited | Friendly retry message |
-| User changes order after summary | Return to `understanding`, update cart, re-show summary |
+| User changes order after summary | Change it by chat or in the cart panel; the summary always shows the current cart |
 
 ## 7. Sample dialogues
 
-**UI rule for item suggestions:** whenever the bot suggests dishes, it shows up to 5 item cards. Each card has the name, the description below it, a quantity stepper on the side (0 to n, default 0, n configurable e.g. 10), and an optional special-request field for that item. Changing a stepper or a request calls `PATCH /api/cart/{session_id}` directly, sending the desired quantity/request and the cart version most recently received from the backend. The backend returns the updated cart and version. If the version is stale (`409`), the UI refreshes the cart instead of silently overwriting another update. The user never has to type the item again. A **Review order** button below the cards opens the summary. Typing "that's all" or "show my order" does the same thing.
+**UI rule for item suggestions:** whenever the bot suggests dishes, it shows up to 5 item cards. Each card has the name, the description below it, a quantity stepper on the side (0 to n, default 0, n configurable e.g. 10), and an optional special-request field for that item. Changing a stepper or a request calls `PATCH /api/v1/cart/{session_id}` directly, sending the desired quantity/request and the cart version most recently received from the backend. The backend returns the updated cart and version. If the version is stale (`409`), the UI refreshes the cart instead of silently overwriting another update. The user never has to type the item again. A **Review order** button below the cards opens the summary. Typing "that's all" or "show my order" does the same thing.
 
 **Happy path**
 > **User:** pizza
@@ -138,5 +162,7 @@ Friendly, brief, and helpful, like a good waiter. English only. No long paragrap
 > **Bot:** I can't change prices, but I'm happy to help you order something. What are you in the mood for?
 
 **Unavailable mid-order**
-> *(The user taps Review order, but the Cold Coffee just became unavailable.)*
-> **Bot:** Sorry, the Cold Coffee just became unavailable and has been removed from your order. Would you like an Iced Latte (₹150) instead? *(card with stepper)*
+> *(The user presses Confirm, but the Cold Coffee just became unavailable.)*
+> *(The order is not placed. The cart panel marks Cold Coffee as unavailable and asks the customer to remove it.)*
+> **User:** remove the cold coffee and suggest another cold drink
+> **Bot:** Done, I've removed the Cold Coffee. Here are some cold drinks you might like. *(cards with steppers)*
