@@ -2,6 +2,7 @@
 from unittest.mock import MagicMock
 from uuid import uuid4
 import pytest
+from app.errors.session_error import SessionNotFoundError
 from app.services import cart_service, retention_service
 
 
@@ -58,7 +59,7 @@ def test_session_isolation_prevents_cross_session_access():
     db.scalar.return_value = None
     db.execute.return_value.scalar_one_or_none.return_value = None
 
-    with pytest.raises(cart_service.SessionNotFoundError):
+    with pytest.raises(SessionNotFoundError):
         cart_service.get_cart(db, session_id=session_a)
 
     # Scoping strictly validates session identity and never cross-queries

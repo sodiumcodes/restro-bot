@@ -7,7 +7,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
-    Integer,
     String,
     func,
     text,
@@ -52,12 +51,6 @@ class ChatSession(Base):
         default="active",
         server_default=text("'active'"),
         nullable=False,
-    )
-
-    active_order_id: Mapped[int | None] = mapped_column(
-        Integer,
-        ForeignKey("orders.id", ondelete="SET NULL"),
-        nullable=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(

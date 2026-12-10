@@ -149,57 +149,6 @@ def test_load_model_configs_file_not_found(monkeypatch, tmp_path):
         llm_router.load_model_configs()
 
 
-# --------------------------------------------------
-# Model name resolution tests
-# --------------------------------------------------
-
-def test_resolve_model_name_from_settings(monkeypatch):
-    monkeypatch.setattr(
-        llm_router,
-        "settings",
-        SimpleNamespace(GROQ_MODEL="llama-test"),
-    )
-
-    model_name = llm_router.resolve_model_name(
-        {
-            "provider": "groq",
-            "model": "${GROQ_MODEL}",
-            "api_key_env": "GROQ_API_KEY",
-        }
-    )
-
-    assert model_name == "llama-test"
-
-
-def test_resolve_model_name_without_placeholder():
-    model_name = llm_router.resolve_model_name(
-        {
-            "provider": "groq",
-            "model": "llama-test",
-            "api_key_env": "GROQ_API_KEY",
-        }
-    )
-
-    assert model_name == "llama-test"
-
-
-def test_resolve_model_name_raises_when_setting_is_missing(monkeypatch):
-    monkeypatch.setattr(llm_router, "settings", SimpleNamespace())
-
-    with pytest.raises(ValueError, match="not configured"):
-        llm_router.resolve_model_name(
-            {
-                "provider": "groq",
-                "model": "${MISSING_MODEL}",
-                "api_key_env": "GROQ_API_KEY",
-            }
-        )
-
-
-# --------------------------------------------------
-# LLM initialization tests
-# --------------------------------------------------
-
 def test_create_groq_llm(monkeypatch):
     captured = {}
 
@@ -698,3 +647,23 @@ def test_get_llm_returns_router(monkeypatch):
     assert isinstance(result, llm_router.LLMRouter)
     assert result.temperature == 0.3
     assert result.model_configs == model_configs
+
+
+def test_router_reuses_model_client_across_calls(monkeypatch):
+    created = []
+
+    class FakeLLM:
+        def invoke(self, messages, config=None, **kwargs):
+            return "ok"
+
+    def fake_create_llm(model_config, temperature=0.0):
+        created.append(model_config["model"])
+        return FakeLLM()
+
+    monkeypatch.setattr(llm_router, "create_llm", fake_create_llm)
+    model_router = llm_router.LLMRouter(
+        model_configs=[{"provider": "groq", "model": "model-a", "api_key_env": "GROQ_API_KEY"}]
+    )
+    model_router.invoke("one")
+    model_router.invoke("two")
+    assert created == ["model-a"]

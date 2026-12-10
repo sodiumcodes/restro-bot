@@ -3,7 +3,6 @@
 # -------------------------
 fastapi
 uvicorn[standard]
-python-multipart
 
 # -------------------------
 # ENV
@@ -16,7 +15,6 @@ python-dotenv
 langgraph
 openai
 langchain-core
-langchain-community
 langchain-groq
 langchain-openai
 
@@ -33,7 +31,6 @@ alembic
 # -------------------------
 pydantic
 pydantic-settings
-python-dotenv
 PyYAML
 
 # -------------------------
@@ -42,11 +39,6 @@ PyYAML
 numpy
 pandas
 openpyxl
-
-# -------------------------
-# Rate limiting
-# -------------------------
-slowapi
 
 # -------------------------
 # Testing

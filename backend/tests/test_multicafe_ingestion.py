@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from app.database.models import Cart, ChatSession, MenuItem
 from app.llm.nodes.user_input_node import build_response_generation_node
+from app.errors.cart_error import CartValidationError
 from app.services import cart_service
 from app.services.diet_inference import DietBatchResponse, DietItemClassification, infer_diet_batch
 from app.services.menu_ingestion import parse_cafe_workbook
@@ -77,7 +78,7 @@ def test_cross_cafe_cart_rejection():
         if model is MenuItem else Cart(session_id=sid, state={"lines": []}, version=1)
     )
     db.execute.return_value.scalar_one_or_none.return_value = ChatSession(id=sid, cafe_id="CAFE001", status="active", last_active=datetime.now(timezone.utc))
-    with pytest.raises(cart_service.MenuItemError, match="does not belong to this cafe"):
+    with pytest.raises(CartValidationError, match="does not belong to this cafe"):
         cart_service.add_item(db, sid, item_id=10, quantity=1, special_request=None, expected_version=1)
 
 
@@ -87,7 +88,7 @@ def test_jit_dietary_question_only_when_labels_differ():
     node = build_response_generation_node(fake_llm)
 
     all_veg = node({"user_query": "idli", "intent": "recommendation", "cafe_name": "Filter & Flame", "retrieved_items": [{"name": "Idli", "diet_label": "veg"}, {"name": "Dosa", "diet_label": "veg"}]})
-    assert "options" not in all_veg
+    assert all_veg["options"] is None
 
     mixed = node({"user_query": "mains", "intent": "recommendation", "cafe_name": "Juniper", "retrieved_items": [{"name": "Idli", "diet_label": "veg"}, {"name": "Chicken", "diet_label": "non_veg"}]})
     assert mixed["options"]["key"] == "dietary"

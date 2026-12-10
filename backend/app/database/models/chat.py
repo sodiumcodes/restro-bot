@@ -1,5 +1,5 @@
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
@@ -10,7 +10,6 @@ from sqlalchemy import (
     Index,
     Text,
     func,
-    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 

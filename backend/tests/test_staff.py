@@ -5,6 +5,9 @@ import pytest
 from fastapi import HTTPException
 from app.core import security
 from app.database.models import MenuItem, Order, StaffUser
+from app.errors.menu_error import MenuItemNotFoundError
+from app.errors.order_error import OrderNotFoundError
+from app.errors.staff_error import InvalidStatusTransitionError, StaffAuthError
 from app.services import staff_service
 
 
@@ -34,7 +37,7 @@ def test_authenticate_staff(monkeypatch):
     assert res.cafe_id == "CAFE002"
     assert security.verify_staff_token(f"Bearer {res.access_token}") == "CAFE002"
 
-    with pytest.raises(staff_service.StaffAuthError):
+    with pytest.raises(StaffAuthError):
         staff_service.authenticate_staff(db, "staff_cafe002", "badpass")
 
 
@@ -46,7 +49,7 @@ def test_order_listing_and_not_found():
     assert len(orders) == 1 and orders[0].order_id == 1
 
     db.scalar.return_value = None
-    with pytest.raises(staff_service.OrderNotFoundError):
+    with pytest.raises(OrderNotFoundError):
         staff_service.get_order(db, 999, cafe_id="CAFE001")
 
 
@@ -56,7 +59,7 @@ def test_order_status_transitions():
     db.scalar.return_value = order
     res = staff_service.update_order_status(db, 1, "preparing", cafe_id="CAFE001")
     assert res.status == "preparing"
-    with pytest.raises(staff_service.InvalidStatusTransitionError):
+    with pytest.raises(InvalidStatusTransitionError):
         staff_service.update_order_status(db, 1, "placed", cafe_id="CAFE001")
 
 
@@ -68,7 +71,7 @@ def test_availability_toggle():
     assert res.is_available is False and item.is_available is False
 
     db.scalar.return_value = None
-    with pytest.raises(staff_service.MenuItemNotFoundError):
+    with pytest.raises(MenuItemNotFoundError):
         staff_service.toggle_item_availability(db, 999, True, cafe_id="CAFE001")
 
 

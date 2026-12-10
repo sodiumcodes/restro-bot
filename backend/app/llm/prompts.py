@@ -16,23 +16,16 @@ Intents:
 
 Dietary preference values:
 - veg
-- non-veg
+- non_veg
 - egg
-- no-preference
-
-Allergy status values:
-- has_allergies
-- none
-- unknown
+- no_preference
 
 Instructions:
 1. Classify greetings ("hey", "hi", "hello", etc.) strictly as "greeting".
 2. If customer names food or asks for recommendations (like "pizza", "what's good?"), classify as "recommendation".
 3. Extract only dietary and allergy information explicitly stated or clearly implied by the customer's message.
-4. If customer says they have no allergies, use "none".
-5. If customer mentions allergies, use "has_allergies" and extract the specific allergens.
-6. If customer has not discussed allergies, use "unknown".
-7. Do not guess missing preferences. If the customer has not specified a dietary preference, leave it unset.
+4. allergens: the specific allergens the customer mentions (e.g. ["peanuts", "milk"]); [] if they say they have no allergies; null if they did not talk about allergies.
+5. Do not guess missing preferences. If the customer has not specified a dietary preference, leave it null.
 
 Return the customer's intent and extracted preference fields in the requested structured format.
 """

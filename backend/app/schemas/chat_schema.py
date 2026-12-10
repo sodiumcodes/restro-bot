@@ -13,11 +13,8 @@ from app.schemas.cart_schema import CartResponse
 # Schema for incoming chat requests from the client.
 class ChatRequest(BaseModel):
     session_id: UUID
-    # Message sent by the user.
-    message: str = Field(
-        min_length=1,
-        max_length=500,
-    )
+    # Message sent by the user. The length cap is MAX_MESSAGE_LENGTH, enforced by the input guardrail.
+    message: str = Field(min_length=1)
     # Optional structured options selected by user (e.g. dietary or allergen choices)
     selected_options: dict[str, Any] | None = None
 

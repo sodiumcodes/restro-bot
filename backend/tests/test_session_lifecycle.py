@@ -5,6 +5,8 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 import pytest
 from app.database.models import ChatSession, MenuItem, Order, OrderIdempotency, Cart
+from app.errors.order_error import OrderForbiddenError
+from app.errors.session_error import SessionCompletedError, SessionExpiredError
 from app.services import session_service, order_service
 
 
@@ -26,7 +28,7 @@ def test_validate_session_idle_ttl_expired():
     session = ChatSession(id=sid, status="active", last_active=old_time)
     db.execute.return_value.scalar_one_or_none.return_value = session
 
-    with pytest.raises(session_service.SessionExpiredError):
+    with pytest.raises(SessionExpiredError):
         session_service.validate_session_active(db, sid)
 
     assert session.status == "expired"
@@ -39,31 +41,32 @@ def test_validate_session_completed_rejected():
     session = ChatSession(id=sid, status="completed", last_active=datetime.now(timezone.utc))
     db.execute.return_value.scalar_one_or_none.return_value = session
 
-    with pytest.raises(session_service.SessionCompletedError):
+    with pytest.raises(SessionCompletedError):
         session_service.validate_session_active(db, sid)
 
 
 def test_close_chat_session():
     db = MagicMock()
     sid = uuid4()
-    session = ChatSession(id=sid, status="active", active_order_id=5, last_active=datetime.now(timezone.utc))
+    session = ChatSession(id=sid, status="active", last_active=datetime.now(timezone.utc))
     db.execute.return_value.scalar_one_or_none.return_value = session
 
     closed = session_service.close_chat_session(db, sid)
     assert closed.status == "closed"
-    assert closed.active_order_id is None
     db.commit.assert_called_once()
 
 
 def test_order_creates_access_token_and_completes_session():
     db = MagicMock()
     sid = uuid4()
-    session = ChatSession(id=sid, status="active", active_order_id=None, last_active=datetime.now(timezone.utc))
+    session = ChatSession(id=sid, status="active", last_active=datetime.now(timezone.utc))
     db.execute.return_value.scalar_one_or_none.return_value = session
     db.get.side_effect = lambda model, id_: session if model is ChatSession else (
         Cart(session_id=sid, state={"lines": [{"item_id": 1, "quantity": 1}]}, version=1) if model is Cart else None
     )
-    db.scalar.return_value = None  # No existing idempotency
+    db_now = datetime.now(timezone.utc)
+    # No existing idempotency record; SELECT now() returns DB time.
+    db.scalar.side_effect = lambda stmt: db_now if "now()" in str(stmt).lower() else None
     item = MenuItem(id=1, name="Coffee", price=Decimal("100.00"), is_available=True, deleted_at=None)
     db.scalars.return_value.all.return_value = [item]
     def _add(obj):
@@ -85,7 +88,7 @@ def test_order_creates_access_token_and_completes_session():
     assert res.access_token is not None
     assert len(res.access_token) > 20
     assert session.status == "completed"
-    assert session.active_order_id is None
+    assert res.server_time == db_now
 
 
 def test_get_order_for_customer_security():
@@ -106,9 +109,9 @@ def test_get_order_for_customer_security():
     assert res.order_id == 42
 
     # Wrong token
-    with pytest.raises(order_service.OrderForbiddenError):
+    with pytest.raises(OrderForbiddenError):
         order_service.get_order_for_customer(db, 42, "wrong-token")
 
     # Missing token
-    with pytest.raises(order_service.OrderForbiddenError):
+    with pytest.raises(OrderForbiddenError):
         order_service.get_order_for_customer(db, 42, "")

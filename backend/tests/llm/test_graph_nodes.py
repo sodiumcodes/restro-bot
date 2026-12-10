@@ -1,0 +1,64 @@
+"""Tests for preference merging and follow-up questions inside the graph."""
+from unittest.mock import MagicMock
+from app.llm.models import UserInputAnalysis
+from app.llm.nodes.user_input_node import add_follow_ups, apply_preferences, build_user_input_node
+
+
+def test_apply_preferences_sets_asked_flags():
+    updates = apply_preferences({}, dietary="Non-Veg", allergens=["Dairy"])
+    assert updates == {"dietary_preference": "non_veg", "dietary_asked": True, "allergens": ["milk"], "allergens_asked": True}
+
+
+def test_apply_preferences_none_means_not_mentioned():
+    assert apply_preferences({"allergens": ["milk"]}, dietary=None, allergens=None) == {}
+
+
+def test_apply_preferences_merges_and_clears_allergens():
+    assert apply_preferences({"allergens": ["milk"]}, allergens=["peanuts"])["allergens"] == ["milk", "peanuts"]
+    assert apply_preferences({"allergens": ["milk"]}, allergens="none")["allergens"] == []
+    assert apply_preferences({"allergens": ["milk"]}, allergens=[])["allergens"] == []
+
+
+def test_user_input_node_applies_buttons_then_text_and_resets_turn_outputs():
+    llm = MagicMock()
+    llm.with_structured_output.return_value.invoke.return_value = UserInputAnalysis(
+        intent="recommendation", allergens=["peanuts"]
+    )
+    node = build_user_input_node(llm)
+    out = node({
+        "user_query": "something sweet, no peanuts",
+        "selected_options": {"dietary": "veg"},
+        "retrieved_items": [{"id": 1}],
+        "options": {"key": "dietary"},
+    })
+    assert out["intent"] == "recommendation"
+    assert out["dietary_preference"] == "veg" and out["dietary_asked"] is True
+    assert out["allergens"] == ["peanuts"] and out["allergens_asked"] is True
+    # Last turn's suggestions and buttons are not carried over.
+    assert out["retrieved_items"] == [] and out["options"] is None
+
+
+def test_follow_up_asks_allergies_once_when_cart_has_items():
+    state = {"response": "Added!", "options": None, "cart_lines": [{"name": "Tea", "allergens": []}]}
+    out = add_follow_ups(state)
+    assert out["options"]["key"] == "allergens" and out["allergens_asked"] is True
+    assert out["messages"][0].content == "Added!"
+
+    again = add_follow_ups({**state, "allergens_asked": True})
+    assert again["options"] is None and "allergens_asked" not in again
+
+
+def test_follow_up_does_not_stack_on_another_question():
+    out = add_follow_ups({"response": "Veg or non-veg?", "options": {"key": "dietary"}, "cart_lines": [{"name": "Tea", "allergens": []}]})
+    assert out["options"]["key"] == "dietary" and "allergens_asked" not in out
+
+
+def test_follow_up_warns_about_cart_conflicts_with_aliases():
+    out = add_follow_ups({
+        "response": "Sure.",
+        "allergens": ["milk"],
+        "allergens_asked": True,
+        "cart_lines": [{"name": "Paneer Tikka", "allergens": ["dairy"]}, {"name": "Lemon Soda", "allergens": []}],
+    })
+    assert "Paneer Tikka (milk)" in out["response"] and "Lemon Soda" not in out["response"]
+    assert out["messages"][0].content == out["response"]

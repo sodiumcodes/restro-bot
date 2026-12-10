@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # Data retention
     RETENTION_DAYS: int = 30
 
+    # Retrieval
+    RETRIEVAL_TOP_K: int = 5
+
     # Embedding configuration
     EMBEDDING_PROVIDER: str 
     EMBEDDING_MODEL: str 
@@ -44,10 +47,10 @@ class Settings(BaseSettings):
     # LLM router configuration
     LLM_MODELS_CONFIG: str = "app/config/llm_models.yaml"
     LLM_TEMPERATURE: float = 0.0
-    LLM_MAX_RETRIES: int = 2
     PRIMARY_LLM_PROVIDER: str = "groq"
     GROQ_API_KEY: str | None = None
-    STAFF_API_KEY: str | None = None
+
+    # Staff authentication
     JWT_SECRET_KEY: str = "dev-staff-jwt-secret-change-in-prod"
     JWT_EXPIRE_MINUTES: int = 480
 

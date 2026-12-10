@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.errors.handlers import register_exception_handlers
 from app.llm.llm_router import get_llm
 from app.llm.graph import build_graph
 from app.llm.retrieval import MenuRetriever
@@ -30,7 +31,7 @@ async def lifespan(app: FastAPI):
     print("\nStarting Cafe Chatbot...")
 
     # Step 1: Initialize LLM router.
-    llm = get_llm(temperature=0.0)
+    llm = get_llm(temperature=settings.LLM_TEMPERATURE)
 
     # Step 2: Initialize menu retriever.
     menu_retriever = MenuRetriever()
@@ -42,7 +43,6 @@ async def lifespan(app: FastAPI):
     )
 
     # Step 4: Store resources in application state.
-    app.state.llm = llm
     app.state.menu_retriever = menu_retriever
     app.state.graph = graph
 
@@ -69,6 +69,7 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+register_exception_handlers(app)
 
 
 # --------------------------------------------------
@@ -87,7 +88,8 @@ app.add_middleware(
 # API router registration
 # --------------------------------------------------
 from app.api.v1 import router
-from app.api.v1.endpoints import health_endpoint, cafes_endpoint, sessions_endpoint, chat_endpoint, cart_endpoint, orders_endpoint, staff_endpoint
+# Importing the endpoint modules registers their routes on the routers.
+from app.api.v1.endpoints import health_endpoint, cafes_endpoint, sessions_endpoint, chat_endpoint, cart_endpoint, orders_endpoint, staff_endpoint  # noqa: F401
 app.include_router(router.health_router)
 app.include_router(router.cafe_router)
 app.include_router(router.session_router)

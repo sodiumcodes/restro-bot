@@ -100,13 +100,6 @@ class Order(Base):
         server_default=text("''"),
     )
 
-    access_token: Mapped[str] = mapped_column(
-        Text,
-        nullable=False,
-        default="",
-        server_default=text("''"),
-    )
-
     order_type: Mapped[str] = mapped_column(
         Text,
         nullable=False,

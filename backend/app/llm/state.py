@@ -1,17 +1,7 @@
 from typing import Annotated, Literal, TypedDict
 from langgraph.graph.message import add_messages
+from app.core.dietary import DietaryPreference
 
-DietaryPreference = Literal[
-    "veg",
-    "non-veg",
-    "egg",
-    "no-preference",
-]
-AllergyStatus = Literal[
-    "has_allergies",
-    "none",
-    "unknown",
-]
 Intent = Literal[
     "greeting",
     "recommendation",
@@ -22,40 +12,31 @@ Intent = Literal[
     "unclear",
 ]
 
+
 class AgentState(TypedDict, total=False):
     # Conversation history
     messages: Annotated[list, add_messages]
 
-    # Cafe context for multi-cafe scoping and prompt personalization
+    # Cafe context for scoping and prompt personalization
     cafe_id: str
     cafe_name: str
     cafe_tagline: str | None
     cafe_cuisine: str | None
 
-    # Latest user input
+    # Per-turn input
     user_query: str
+    selected_options: dict | None  # answers from option buttons, applied before the LLM reads the text
+    cart_lines: list[dict]  # name + allergens of current cart lines, for the allergy follow-up
 
-    # Customer intent
     intent: Intent
-    
-    # User preferences initialized with sensible defaults
-    dietary_preference: DietaryPreference
-    allergy_status: AllergyStatus
-    allergens: list[str]
-    allergens_confirmed: bool
 
-    # Just-in-time question flags
+    # Preferences are optional. Defaults: no diet preference, no allergens, nothing asked yet.
+    dietary_preference: DietaryPreference
+    allergens: list[str]  # canonical names; empty means none declared
     dietary_asked: bool
     allergens_asked: bool
 
-    # Workflow information
-    preferences_complete: bool
-
-    # Retrieval results
+    # Per-turn output
     retrieved_items: list[dict]
-
-    # Final chatbot response
     response: str
-
-    # Selectable options attached to response
     options: dict | None
