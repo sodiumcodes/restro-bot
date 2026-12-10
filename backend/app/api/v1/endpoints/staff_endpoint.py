@@ -1,7 +1,9 @@
-"""Staff endpoints for JWT login, order tracking, availability, and review management."""
-from fastapi import Depends, HTTPException, Query
+"""Staff endpoints for JWT login, order tracking, availability, and review management.
+Domain errors map to HTTP codes in app/errors/handlers.py."""
+from fastapi import BackgroundTasks, Depends, Query, Request
 from sqlalchemy.orm import Session
 from app.api.v1.router import staff_auth_router, staff_router as router
+from app.core.rate_limit import staff_login_limiter
 from app.core.security import verify_staff_token
 from app.database.connection import get_db
 from app.schemas.order_schema import OrderResponse
@@ -13,26 +15,18 @@ from app.schemas.staff_schema import (
     StaffLoginRequest,
     StaffLoginResponse,
 )
-from app.services import staff_service
-
-
-def _handle_staff_error(e: Exception) -> None:
-    if isinstance(e, staff_service.StaffAuthError):
-        raise HTTPException(status_code=401, detail=str(e))
-    if isinstance(e, (staff_service.OrderNotFoundError, staff_service.MenuItemNotFoundError)):
-        raise HTTPException(status_code=404, detail=str(e))
-    if isinstance(e, staff_service.InvalidStatusTransitionError):
-        raise HTTPException(status_code=409, detail=str(e))
-    raise HTTPException(status_code=500, detail="Internal staff error.")
+from app.services import embedding_sync, staff_service
 
 
 @staff_auth_router.post("/login", response_model=StaffLoginResponse)
-def staff_login(payload: StaffLoginRequest, db: Session = Depends(get_db)) -> StaffLoginResponse:
+def staff_login(
+    payload: StaffLoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> StaffLoginResponse:
     """Authenticate a staff user and return a cafe-scoped JWT."""
-    try:
-        return staff_service.authenticate_staff(db, payload.username, payload.password)
-    except Exception as e:
-        _handle_staff_error(e)
+    staff_login_limiter.check(request)
+    return staff_service.authenticate_staff(db, payload.username, payload.password)
 
 
 @router.get("/orders", response_model=list[OrderResponse])
@@ -54,10 +48,7 @@ def get_single_order(
     db: Session = Depends(get_db),
 ) -> OrderResponse:
     """Retrieve details for a single cafe-scoped order."""
-    try:
-        return staff_service.get_order(db, order_id, cafe_id=cafe_id)
-    except Exception as e:
-        _handle_staff_error(e)
+    return staff_service.get_order(db, order_id, cafe_id=cafe_id)
 
 
 @router.patch("/orders/{order_id}", response_model=OrderResponse)
@@ -68,10 +59,7 @@ def update_status(
     db: Session = Depends(get_db),
 ) -> OrderResponse:
     """Update order lifecycle status within the staff user's cafe."""
-    try:
-        return staff_service.update_order_status(db, order_id, payload.status, cafe_id=cafe_id)
-    except Exception as e:
-        _handle_staff_error(e)
+    return staff_service.update_order_status(db, order_id, payload.status, cafe_id=cafe_id)
 
 
 @router.get("/menu", response_model=list[MenuItemStaffResponse])
@@ -98,28 +86,27 @@ def get_items_for_review(
 def toggle_availability(
     item_id: int,
     payload: ItemAvailabilityUpdate,
+    background_tasks: BackgroundTasks,
     cafe_id: str = Depends(verify_staff_token),
     db: Session = Depends(get_db),
 ) -> MenuItemStaffResponse:
-    """Toggle availability without re-embedding."""
-    try:
-        return staff_service.toggle_item_availability(db, item_id, payload.is_available, cafe_id=cafe_id)
-    except Exception as e:
-        _handle_staff_error(e)
+    """Toggle availability; the dish is re-embedded only if its embedding is missing or outdated."""
+    res = staff_service.toggle_item_availability(db, item_id, payload.is_available, cafe_id=cafe_id)
+    background_tasks.add_task(embedding_sync.sync_item_embedding, item_id)
+    return res
 
 
 @router.patch("/menu/{item_id}", response_model=MenuItemStaffResponse)
 def review_menu_item(
     item_id: int,
     payload: MenuItemReviewUpdate,
+    background_tasks: BackgroundTasks,
     cafe_id: str = Depends(verify_staff_token),
     db: Session = Depends(get_db),
 ) -> MenuItemStaffResponse:
     """Correct inferred fields and clear needs_review flag."""
-    try:
-        res, _ = staff_service.review_menu_item(
-            db, item_id, payload.model_dump(exclude_unset=True), cafe_id=cafe_id
-        )
-        return res
-    except Exception as e:
-        _handle_staff_error(e)
+    res, _ = staff_service.review_menu_item(
+        db, item_id, payload.model_dump(exclude_unset=True), cafe_id=cafe_id
+    )
+    background_tasks.add_task(embedding_sync.sync_item_embedding, item_id)
+    return res

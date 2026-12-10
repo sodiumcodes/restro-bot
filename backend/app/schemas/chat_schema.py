@@ -1,14 +1,49 @@
 from decimal import Decimal
 from uuid import UUID
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     field_validator,
 )
+from app.core.config import settings
+from app.core.dietary import DietaryPreference, normalize_dietary_preference
 from app.schemas.cart_schema import CartResponse
+
+
+class SelectedOptions(BaseModel):
+    """Validated structured options selected by the user via UI chips."""
+    dietary: DietaryPreference | None = None
+    allergens: list[str] | None = Field(default=None, max_length=20)
+
+    @field_validator("dietary", mode="before")
+    @classmethod
+    def normalize_dietary(cls, value):
+        # Older clients send "non-veg" / "no-preference".
+        if value is None:
+            return None
+        normalized = normalize_dietary_preference(value)
+        if normalized is None:
+            raise ValueError("Unsupported dietary preference.")
+        return normalized
+
+    @field_validator("allergens")
+    @classmethod
+    def validate_allergens(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        for item in value:
+            s = item.strip()
+            if not s:
+                continue
+            if len(s) > 50:
+                raise ValueError("Each allergen name must be at most 50 characters.")
+            cleaned.append(s)
+        return cleaned
+
 
 # Schema for incoming chat requests from the client.
 class ChatRequest(BaseModel):
@@ -16,10 +51,10 @@ class ChatRequest(BaseModel):
     # Message sent by the user.
     message: str = Field(
         min_length=1,
-        max_length=500,
+        max_length=settings.MAX_MESSAGE_LENGTH,
     )
     # Optional structured options selected by user (e.g. dietary or allergen choices)
-    selected_options: dict[str, Any] | None = None
+    selected_options: SelectedOptions | None = None
 
     # Custom validator that runs BEFORE Pydantic's normal validation.
     @field_validator("message", mode="before")

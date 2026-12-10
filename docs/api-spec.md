@@ -1,8 +1,8 @@
 # API Spec
 
-FastAPI auto-generates interactive docs at `/docs`; this file records the intended contract. Base path: `/api/v1`. JSON everywhere.
+FastAPI auto-generates interactive docs at `/docs`; this file records the contract. Base path: `/api/v1`. JSON everywhere.
 
-**Auth:** customer endpoints use an anonymous `session_id` scoped to one cafe. Staff endpoints require a cafe-scoped JWT via `Authorization: Bearer <token>` obtained from `POST /api/v1/staff/login`.
+**Auth:** customer endpoints use an anonymous `session_id` scoped to one cafe. A placed order is read or cancelled with its own `X-Order-Token`. Staff endpoints require a cafe-scoped JWT, `Authorization: Bearer <token>`, from `POST /api/v1/staff/login`.
 
 ## Customer endpoints
 
@@ -11,16 +11,20 @@ List all configured cafes for the frontend picker / QR landing.
 Response `200`: `[{ "id": "CAFE001", "name": "Juniper & Grain Cafe", "tagline": "...", "cuisine": "..." }]`
 
 ### `POST /api/v1/sessions`
-Create an anonymous session scoped to a valid `cafe_id`.
+Create an anonymous session scoped to a valid `cafe_id`. Rate-limited.
 Request: `{ "cafe_id": "CAFE002" }`
-Response `201`: `{ "session_id": "uuid", "cafe_id": "CAFE002" }`
+Response `201`: `{ "session_id": "uuid", "cafe_id": "CAFE002" }`. Unknown cafe: `404`.
 
 ### `GET /api/v1/sessions/{session_id}`
-Retrieve session status.
-Response `200`: `{ "session_id": "uuid", "cafe_id": "CAFE002", "status": "active" }` (or `"closed"` / `"completed"` / `"expired"`)
+Session status. Does not extend the session's idle timer.
+Response `200`: `{ "session_id": "uuid", "cafe_id": "CAFE002", "status": "active" }`. `status` is `active`, `completed` (an order was placed), `closed` or `expired` (idle longer than `SESSION_IDLE_TTL_MINUTES`); `cafe_id` is only returned for an active session.
 
-### `GET /api/v1/sessions/{session_id}/messages`
-Retrieve chronological conversation history for a session.
+### `POST /api/v1/sessions/{session_id}/close`
+Close the session (idempotent; a completed session stays completed).
+Response `200`: `{ "session_id": "uuid", "status": "closed" }`
+
+### `GET /api/v1/sessions/{session_id}/messages?limit=50`
+The most recent messages (`limit` 1 to 100), in chronological order.
 Response `200`:
 ```json
 {
@@ -32,24 +36,38 @@ Response `200`:
 ```
 
 ### `POST /api/v1/chat`
-Send a user message through guardrails and the LangGraph flow.
+Send a user message through the input guardrails and the LangGraph flow.
 
 Request:
 ```json
-{ "session_id": "uuid", "message": "something spicy and vegetarian" }
+{
+  "session_id": "uuid",
+  "message": "something spicy",
+  "selected_options": { "dietary": "veg", "allergens": ["peanuts"] }
+}
 ```
+`message` is trimmed and must be 1 to `MAX_MESSAGE_LENGTH` (500) characters. `selected_options` is optional and carries the option chips the customer tapped: `dietary` is one of `veg`, `egg`, `non_veg`, `no_preference`; `allergens` is a list of allergen names, or `["none"]` for no allergies. A tapped option wins over what the model reads from the message.
+
 Response `200`:
 ```json
 {
   "session_id": "uuid",
   "response": "Here are a few options...",
   "suggestions": [
-    { "item_id": 12, "name": "Paneer Tikka", "price": 220.00, "diet_label": "veg", "image_url": "https://...", "description": "Grilled spiced cottage cheese" }
+    { "item_id": 12, "name": "Paneer Tikka", "price": 220.00, "diet_label": "veg", "allergens": ["milk"],
+      "image_url": "https://...", "description": "Grilled spiced cottage cheese" }
   ],
-  "cart": { "session_id": "uuid", "version": 1, "lines": [], "total": 0.00 }
+  "options": {
+    "key": "allergens",
+    "type": "multi_select",
+    "options": [ { "label": "Peanuts", "value": "peanuts" }, { "label": "None", "value": "none" } ]
+  },
+  "cart": { "session_id": "uuid", "version": 1, "lines": [], "total": 0.00, "unavailable_lines": [] }
 }
 ```
-Errors: `400` blocked/invalid input (with a friendly message), `404` unknown session, `409` session completed, `429` rate limited, `503` all models unavailable.
+`suggestions` is empty unless dishes were retrieved this turn. `options` is `null` unless the bot is asking the diet question (`key: "dietary"`, `single_select`) or the allergy question (`key: "allergens"`, `multi_select`). `cart` is the current cart after any change made by chat.
+
+A blocked message is answered, not rejected: injection attempts, profanity and off-topic questions return `200` with a fixed polite reply and nothing is stored. Errors: `422` empty or over-long message (or an unknown `dietary` value), `404` unknown session, `409` session completed or closed, `410` session expired, `429` rate limited, `503` all models unavailable or the turn failed.
 
 ### `GET /api/v1/cart/{session_id}`
 Current cart, including its concurrency version.
@@ -63,16 +81,17 @@ Response:
     {
       "item_id": 12, "name": "Paneer Tikka", "quantity": 2,
       "unit_price": 220.00, "line_total": 440.00,
-      "special_request": "less spicy"
+      "special_request": "less spicy", "allergens": ["milk"]
     }
   ],
-  "total": 440.00
+  "total": 440.00,
+  "unavailable_lines": [ { "item_id": 7, "name": "Cold Coffee" } ]
 }
 ```
-All numbers and the version are supplied by the backend.
+All numbers and the version are supplied by the backend. `unavailable_lines` holds cart lines that are sold out or off the menu. They are not part of `total`, block ordering, and are removed like any other line.
 
 ### `POST /api/v1/cart/{session_id}/items`
-Add an item line or increment quantity in the cart.
+Add an item line or increment its quantity.
 Request:
 ```json
 {
@@ -82,6 +101,7 @@ Request:
   "expected_version": 4
 }
 ```
+Response `200`: the cart. The item must belong to the session's cafe and be available; the line quantity may not exceed `CART_MAX_QUANTITY` (10).
 
 ### `PATCH /api/v1/cart/{session_id}`
 Update a cart line directly from the UI. This endpoint is for quantity steppers and special-request fields; these deterministic mutations do not go through the LLM.
@@ -95,12 +115,14 @@ Request:
   "expected_version": 4
 }
 ```
-`quantity` is the desired quantity, not a delta. Set it to `0` to remove the item. `special_request` may be omitted to leave it unchanged; send an empty string to clear it. The backend validates the item and quantity limit, recomputes totals from current database prices, and atomically updates the cart only if `expected_version` matches the current cart version. Each successful mutation increments the version.
+`quantity` is the desired quantity, not a delta. Set it to `0` to remove the item. `special_request` may be omitted to leave it unchanged; send an empty string to clear it. The backend validates the item and quantity limit and updates the cart only if `expected_version` matches the current version. Each successful mutation increments the version.
 
-Response `200`: same cart shape as `GET /api/v1/cart/{session_id}`, with the new version. Errors: `404` unknown session/item, `409` stale cart version (return the current cart/version so the client can refresh and reconcile), `422` invalid quantity or request.
+Response `200`: same cart shape as `GET /api/v1/cart/{session_id}`, with the new version. Errors: `404` unknown session/item, `409` stale cart version (`detail` is the current cart so the client can refresh and reconcile), `400` invalid quantity or item, `422` malformed request.
+
+All cart routes are rate-limited per session and per IP, and validate the session like `/chat`.
 
 ### `POST /api/v1/orders`
-Explicit confirmation. The only way to place an order. The request must include an `Idempotency-Key` header (a unique client-generated key for this confirmation attempt). Repeating the same key for the same session and same request returns the original order result; reusing it with a different request returns `409`.
+Explicit confirmation. The only way to place an order. The request must include an `Idempotency-Key` header (a unique client-generated key for this confirmation attempt). Repeating the same key for the same session and same request returns the original order; reusing it with a different request returns `409`.
 
 Request:
 ```json
@@ -112,60 +134,84 @@ Request:
   "contact": null
 }
 ```
-Rules: `dine_in` requires `table_number`; `takeaway` requires `contact` (name or phone). `cart_version` must match the current cart version. Re-validates availability and prices. The backend creates the order, order items, and idempotency record in one database transaction. A retry with the same key must not create another order.
+Rules: `dine_in` requires `table_number`; `takeaway` requires `contact` (name or phone). `cart_version` must match the current cart version. Availability and prices are re-checked from the database. The order, order items and idempotency record are written in one transaction; the cart is emptied and the session becomes `completed`.
 
 Response `201`:
 ```json
 {
   "order_id": 101,
   "status": "placed",
-  "items": [ ... ],
+  "order_type": "dine_in",
+  "table_number": "7",
+  "contact": null,
   "total": 440.00,
+  "items": [
+    { "menu_item_id": 12, "item_name": "Paneer Tikka", "unit_price": 220.00, "quantity": 2,
+      "line_total": 440.00, "special_request": "less spicy" }
+  ],
+  "access_token": "opaque token",
+  "created_at": "...",
+  "cancelled_at": null,
+  "cancel_deadline": "...",
+  "server_time": "...",
   "message": "Your order is placed. Our staff will share the final bill and payment QR with you."
 }
 ```
-Errors: `409` an item is no longer available (body lists affected items), idempotency key reused with a different request, or a cart changed since the client last loaded it; `422` validation (missing table or contact, empty cart), `404` unknown session.
+Errors: `409` an item is no longer available (`detail` is `{ "code": "item_unavailable", "message": "...", "unavailable_items": [ { "item_id": 7, "name": "Cold Coffee" } ], "cart": { ... } }`), a stale `cart_version` (`detail` is the current cart), an idempotency key reused with a different request, or a session that is completed or closed; `410` session expired; `422` missing header, missing table or contact, or empty cart; `404` unknown session; `429` rate limited.
+
+### `GET /api/v1/orders/{order_id}`
+Read a placed order. Requires header `X-Order-Token: <access_token>`.
+Response `200`: the order shape above. Errors: `401` missing token, `403` wrong token, `404` unknown order.
+
+### `POST /api/v1/orders/{order_id}/cancel`
+Cancel an order that is still `placed`, within `ORDER_CANCEL_WINDOW_SECONDS` (120) of placement. Requires `X-Order-Token`. Idempotent for an already cancelled order.
+Response `200`: the order with `status: "cancelled"`. Errors: `409` already being prepared or the window has passed, `401`/`403`/`404` as above.
 
 ## Staff endpoints (JWT Bearer scoped to the staff user's cafe)
 
-### `POST /api/v1/staff/login`
-Authenticate staff credentials (`{ "username": "...", "password": "..." }`) and return `{ "access_token": "...", "token_type": "bearer", "cafe_id": "CAFE001", "username": "..." }`.
+Staff accounts are created with `scripts/seed_staff.py`. Every staff route only sees its own cafe's orders and menu.
 
-### `GET /api/v1/staff/orders?status=placed`
+### `POST /api/v1/staff/login`
+`{ "username": "...", "password": "..." }` → `{ "access_token": "...", "token_type": "bearer", "cafe_id": "CAFE001", "username": "..." }`. `401` on bad credentials. Rate-limited. Disabled until `JWT_SECRET_KEY` is set.
+
+### `GET /api/v1/staff/orders?status=placed&limit=50&offset=0`
 List orders (newest first), with items, special requests, order type, table or contact.
 
+### `GET /api/v1/staff/orders/{order_id}`
+One order.
+
 ### `PATCH /api/v1/staff/orders/{order_id}`
-`{ "status": "preparing" }` where status is one of `placed | preparing | ready | completed`.
+`{ "status": "preparing" }`. Allowed moves: `placed → preparing | completed`, `preparing → ready | completed`, `ready → completed`. Any other move returns `409`.
+
+### `GET /api/v1/staff/menu?limit=100&offset=0`
+Menu items with their staff-facing fields.
 
 ### `PATCH /api/v1/staff/menu/{item_id}/availability`
-`{ "is_available": false }`. Does not trigger re-embedding.
+`{ "is_available": false }`. Availability is not part of the embedded text; a background task only creates an embedding if the dish's is missing or out of date.
 
 ### `GET /api/v1/staff/menu/review`
 Items with `needs_review = true` and their inferred fields.
 
 ### `PATCH /api/v1/staff/menu/{item_id}`
-Correct fields (e.g., allergens) and clear `needs_review`. Corrected fields are removed from `inferred_fields`.
-
-### `POST /api/v1/staff/menu/upload`
-Upload an Excel file; runs the same ingestion as the CLI script. Returns a validation and ingestion report. (Optional for v1; CLI is the baseline.)
+Correct `allergens`, `diet_label`, `diet_reason` or `category`, and set `needs_review`. Corrected fields are removed from `inferred_fields`; changed semantic text is re-embedded in the background.
 
 ## Utility
 
-### `GET /health`
-`{ "status": "ok", "db": "ok" }`
+### `GET /api/v1/health`
+`{ "status": "ok", "db": "ok" }`, or `503` with `{ "status": "error", "db": "unavailable" }`.
 
 ## Error format
 
-```json
-{ "error": { "code": "item_unavailable", "message": "...", "details": {} } }
-```
+FastAPI's standard shape: `{ "detail": "message" }`, where `detail` is a string, a validation error list (`422`), or a structured object for the cart and order conflicts described above. Domain errors are mapped to status codes in one place, `app/errors/handlers.py`.
 
 ## Cross-cutting rules
 
-- Per-session and per-IP rate limits on `/api/v1/chat`; apply appropriate limits to session creation and cart/order mutations as well.
+- Rate limits (in memory, single worker): chat 10/min per session and 120/min per IP; session creation 30/min; cart 30/min per session and 180/min per IP; orders 20/min; staff login 5/min. All are configurable.
 - Message length limit (`MAX_MESSAGE_LENGTH`).
-- CORS limited to the frontend origin.
-- `session_id` is an opaque identifier, not proof of identity. Generate it with a cryptographically secure UUID; validate that it exists and scope every customer read/write to that session. Never accept a session ID from a different resource or return another session's data.
-- Rate-limit session creation and sensitive mutations to reduce abuse. Do not treat UUID unpredictability as a substitute for authorization checks.
-- Staff endpoints currently use the shared `X-Staff-Key` for v1. Store it as a secret and compare it securely. Individual staff identities and role-based permissions are a later hardening step, not part of the current v1 contract.
-- Retention: delete chat messages and purge/anonymize order contact details 30 days after creation using a scheduled cleanup job; make the period configurable and document any operational/legal exception before launch.
+- CORS limited to `CORS_ORIGINS`.
+- `session_id` is an opaque identifier, not proof of identity. It is a random UUID; every customer read/write validates the session and is scoped to it.
+- Retention: `scripts/cleanup_retention.py` deletes chat messages and clears order contact details and saved preferences after `RETENTION_DAYS` (30). See `data-model.md`.
+
+## Planned
+
+- `POST /api/v1/staff/menu/upload`: upload an Excel file and run the same ingestion as the CLI script. The CLI (`scripts/ingest_menu.py`) is the v1 path.

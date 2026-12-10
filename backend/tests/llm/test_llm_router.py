@@ -149,57 +149,6 @@ def test_load_model_configs_file_not_found(monkeypatch, tmp_path):
         llm_router.load_model_configs()
 
 
-# --------------------------------------------------
-# Model name resolution tests
-# --------------------------------------------------
-
-def test_resolve_model_name_from_settings(monkeypatch):
-    monkeypatch.setattr(
-        llm_router,
-        "settings",
-        SimpleNamespace(GROQ_MODEL="llama-test"),
-    )
-
-    model_name = llm_router.resolve_model_name(
-        {
-            "provider": "groq",
-            "model": "${GROQ_MODEL}",
-            "api_key_env": "GROQ_API_KEY",
-        }
-    )
-
-    assert model_name == "llama-test"
-
-
-def test_resolve_model_name_without_placeholder():
-    model_name = llm_router.resolve_model_name(
-        {
-            "provider": "groq",
-            "model": "llama-test",
-            "api_key_env": "GROQ_API_KEY",
-        }
-    )
-
-    assert model_name == "llama-test"
-
-
-def test_resolve_model_name_raises_when_setting_is_missing(monkeypatch):
-    monkeypatch.setattr(llm_router, "settings", SimpleNamespace())
-
-    with pytest.raises(ValueError, match="not configured"):
-        llm_router.resolve_model_name(
-            {
-                "provider": "groq",
-                "model": "${MISSING_MODEL}",
-                "api_key_env": "GROQ_API_KEY",
-            }
-        )
-
-
-# --------------------------------------------------
-# LLM initialization tests
-# --------------------------------------------------
-
 def test_create_groq_llm(monkeypatch):
     captured = {}
 
@@ -211,7 +160,7 @@ def test_create_groq_llm(monkeypatch):
     monkeypatch.setattr(
         llm_router,
         "settings",
-        SimpleNamespace(GROQ_API_KEY="test-key"),
+        SimpleNamespace(GROQ_API_KEY="test-key", LLM_TIMEOUT_SECONDS=15.0),
     )
 
     result = llm_router.create_llm(
@@ -228,6 +177,8 @@ def test_create_groq_llm(monkeypatch):
         "model": "llama-test",
         "api_key": "test-key",
         "temperature": 0.2,
+        "timeout": 15.0,
+        "max_retries": 0,
     }
 
 
@@ -245,6 +196,7 @@ def test_create_openrouter_llm(monkeypatch):
         SimpleNamespace(
             OPENROUTER_API_KEY="test-key",
             OPENROUTER_BASE_URL="https://openrouter.ai/api/v1",
+            LLM_TIMEOUT_SECONDS=15.0,
         ),
     )
 
@@ -262,6 +214,8 @@ def test_create_openrouter_llm(monkeypatch):
         "api_key": "test-key",
         "base_url": "https://openrouter.ai/api/v1",
         "temperature": 0.0,
+        "timeout": 15.0,
+        "max_retries": 0,
     }
 
 
@@ -286,7 +240,7 @@ def test_create_llm_rejects_unsupported_provider(monkeypatch):
     monkeypatch.setattr(
         llm_router,
         "settings",
-        SimpleNamespace(TEST_API_KEY="test-key"),
+        SimpleNamespace(TEST_API_KEY="test-key", LLM_TIMEOUT_SECONDS=15.0),
     )
 
     with pytest.raises(ValueError, match="Unsupported LLM provider"):
@@ -698,3 +652,83 @@ def test_get_llm_returns_router(monkeypatch):
     assert isinstance(result, llm_router.LLMRouter)
     assert result.temperature == 0.3
     assert result.model_configs == model_configs
+
+
+class _StatusError(Exception):
+    def __init__(self, msg: str, status_code: int):
+        super().__init__(msg)
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        TimeoutError("request timed out"),
+        ConnectionError("connection reset"),
+        _StatusError("too many requests", 429),
+        _StatusError("upstream failure", 503),
+    ],
+)
+def test_router_falls_back_on_transient_errors(monkeypatch, exc):
+    class FakeModel:
+        def __init__(self, name):
+            self.name = name
+
+        def invoke(self, *args, **kwargs):
+            if self.name == "primary":
+                raise exc
+            return "fallback-ok"
+
+    monkeypatch.setattr(llm_router, "create_llm", lambda model_config, **kw: FakeModel(model_config["model"]))
+    monkeypatch.setattr(llm_router, "_log_fallback", lambda *a, **kw: None)
+
+    router = llm_router.LLMRouter(
+        model_configs=[
+            {"provider": "groq", "model": "primary", "api_key_env": "K1"},
+            {"provider": "openrouter", "model": "secondary", "api_key_env": "K2"},
+        ]
+    )
+    assert router.invoke("hi") == "fallback-ok"
+
+
+def test_router_does_not_fallback_on_auth_401(monkeypatch):
+    calls = []
+
+    class FakeModel:
+        def __init__(self, name):
+            self.name = name
+
+        def invoke(self, *args, **kwargs):
+            calls.append(self.name)
+            raise _StatusError("unauthorized", 401)
+
+    monkeypatch.setattr(llm_router, "create_llm", lambda model_config, **kw: FakeModel(model_config["model"]))
+    router = llm_router.LLMRouter(
+        model_configs=[
+            {"provider": "groq", "model": "primary", "api_key_env": "K1"},
+            {"provider": "openrouter", "model": "secondary", "api_key_env": "K2"},
+        ]
+    )
+    with pytest.raises(_StatusError):
+        router.invoke("hi")
+    assert calls == ["primary"]
+
+
+def test_router_reuses_model_client_across_calls(monkeypatch):
+    created = []
+
+    class FakeLLM:
+        def invoke(self, messages, config=None, **kwargs):
+            return "ok"
+
+    def fake_create_llm(model_config, temperature=0.0):
+        created.append(model_config["model"])
+        return FakeLLM()
+
+    monkeypatch.setattr(llm_router, "create_llm", fake_create_llm)
+    model_router = llm_router.LLMRouter(
+        model_configs=[{"provider": "groq", "model": "model-a", "api_key_env": "GROQ_API_KEY"}]
+    )
+    model_router.invoke("one")
+    model_router.invoke("two")
+    assert created == ["model-a"]

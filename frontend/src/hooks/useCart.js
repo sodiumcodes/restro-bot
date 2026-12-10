@@ -8,6 +8,7 @@ export function useCart(sessionId) {
   const [cart, setCart] = useState({ lines: [], total: "0.00", version: 1 });
   const [loading, setLoading] = useState(false);
   const [staleNotice, setStaleNotice] = useState(null);
+  const [cartError, setCartError] = useState(null);
 
   // Load current cart from backend
   const refreshCart = useCallback(async () => {
@@ -27,20 +28,25 @@ export function useCart(sessionId) {
     }
   }, []);
 
-  // Handle optimistic concurrency conflict (409) by replacing local state with server state
+  // Handle optimistic concurrency conflict (409) and cart errors without throwing unhandled rejections
   const handleMutation = async (actionFn) => {
     setLoading(true);
     setStaleNotice(null);
+    setCartError(null);
     try {
       const updated = await actionFn();
       setCart(updated);
+      return { ok: true, reason: null };
     } catch (err) {
       if (err.status === 409 && err.detail && typeof err.detail === "object") {
         setCart(err.detail);
-        setStaleNotice("Cart was updated in another tab. We refreshed your cart.");
-      } else {
-        throw err;
+        const reason = "Cart was updated in another tab. We refreshed your cart.";
+        setStaleNotice(reason);
+        return { ok: false, reason };
       }
+      const reason = err.message || "Could not update cart. Please try again.";
+      setCartError(reason);
+      return { ok: false, reason };
     } finally {
       setLoading(false);
     }
@@ -62,7 +68,8 @@ export function useCart(sessionId) {
   const resetCart = useCallback(() => {
     setCart({ lines: [], total: "0.00", version: 1 });
     setStaleNotice(null);
+    setCartError(null);
   }, []);
 
-  return { cart, loading, staleNotice, refreshCart, syncCart, addItem, updateItem, removeItem, resetCart };
+  return { cart, loading, staleNotice, cartError, refreshCart, syncCart, addItem, updateItem, removeItem, resetCart };
 }

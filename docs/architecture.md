@@ -6,8 +6,8 @@
 Next.js frontend  ──HTTP──▶  FastAPI backend ──▶ LangGraph (order flow)
                                   │                    │
                                   │                    ├─▶ llm_router ─▶ Groq (model A → B → C)
-                                  │                    ├─▶ Embedding service (OpenRouter | local)
-                                  │                    └─▶ Guardrails (input / output)
+                                  │                    ├─▶ Embedding service (OpenRouter)
+                                  │                    └─▶ Reply validation (output)
                                   ▼
                        PostgreSQL + pgvector
         (menu, embeddings, sessions, carts, messages, orders)
@@ -15,99 +15,118 @@ Next.js frontend  ──HTTP──▶  FastAPI backend ──▶ LangGraph (orde
 
 | Component | Responsibility |
 |---|---|
-| Frontend | Chat UI, receipt-style summary card, Confirm button, dine-in/takeaway form, simple staff page |
+| Frontend | Chat UI, suggestion cards, diet/allergy option chips, cart panel, summary card, Confirm button, dine-in/takeaway form, staff page |
 | FastAPI | Endpoints, session handling, validation, cart mutations, idempotent order placement, staff endpoints |
-| LangGraph | Conversation state machine; holds the cart in state, persisted per session |
-| `llm_router` | Ordered model list from config; fallback on 429/timeout; logs fallbacks |
-| Embedding service | `embed(texts) -> vectors` interface with OpenRouter and local implementations |
-| Guardrails | Input checks before the graph, output checks before the reply |
+| LangGraph | Conversation state machine: intent routing, retrieval, data answers, cart actions by chat, reply generation |
+| `llm_router` | Ordered model list from config; fallback on rate limits, timeouts, connection errors and 5xx; logs fallbacks |
+| Embedding service | `EmbeddingService` (`embed_documents`, `embed_query`) backed by OpenRouter |
+| Guardrails | Input checks in the chat endpoint before the graph; reply checks in the response node and the endpoint |
 | Postgres + pgvector | Source of truth for facts and vectors |
 | Ingestion script | Excel to validated rows, LLM field extraction, embeddings |
 
 ## 2. Core principles
 
-1. **Facts from the database, relevance from vectors.** Filter on structured fields first (`is_available`, `is_veg`, category), then rank by similarity.
+1. **Facts from the database, relevance from vectors.** Filter on structured fields first (cafe, `is_available`, not deleted, `diet_label`, allergens, price ceiling), then rank by similarity.
 2. **The LLM never does arithmetic.** It chooses items and quantities; Python computes line totals and the final amount from DB prices.
 3. **The LLM never places orders.** Confirmation is a button calling `POST /api/v1/orders`.
 4. **Empty means unknown.** Missing fields lead to "not specified, please check with staff."
 5. **Swappable providers.** Embeddings and LLMs sit behind small interfaces.
 
-## 3. LangGraph flow
+## 3. Chat request flow
+
+Every `POST /api/v1/chat` goes through the endpoint and then one LangGraph run:
+
+1. **Endpoint, before the graph:** per-session and per-IP rate limits; input guardrails (length, injection, profanity, off-topic); the session must be active (this also slides its idle timer); the user message is saved. The endpoint then loads the session's cafe and cafe info, the cafe's menu summary, the current cart and the saved preferences from `sessions.preferences`, which win over the in-memory checkpoint.
+2. **Graph:**
 
 ```mermaid
 flowchart TD
-    A[input_guardrails] -->|blocked| Z[safe_refusal]
-    A --> B[understand_request]
-    B -->|menu question / order intent| C[search_menu]
-    B -->|off-topic / unclear| Z
-    C --> D[suggest]
-    D --> E[build_cart]
-    E --> F[show_summary]
-    F -->|user asks for changes| B
-    F -->|Confirm button| G[[POST /api/v1/orders]]
-    D --> H[output_guardrails]
-    F --> H
-    Z --> H
-    H --> R[reply to user]
+    U[user_input] -->|cart_action| C[cart]
+    U -->|named dish or cafe question| D[dish_info]
+    U -->|allergies not named| A[ask_allergens]
+    U -->|recommendation / menu_question / cheaper| R[retrieval]
+    U -->|greeting / general_question / preference_only| P[response]
+    U -->|unclear| Q[clarification]
+    R --> P
+    C --> F[follow_up]
+    D --> F
+    A --> F
+    Q --> F
+    P --> F
+    F --> E((end))
 ```
 
-**State (persisted per session):** `session_id`, `messages`, `intent`, `candidates`, `cart` (item_id, quantity, special_request), `order_type`, `table_number`, `contact`, `stage`.
+- `user_input` applies tapped option chips first, then asks the model (structured output) for the intent, diet, allergens, dish and cafe questions, cart actions and a search query, using the last `CHAT_HISTORY_LIMIT` messages. Diet and allergies are re-read from the latest message alone, so history cannot bring back an old preference.
+- `cart` runs the model-named cart actions through `cart_service` (dish resolved within the session's cafe, one retry on a stale version) and reports the updated cart lines.
+- `dish_info` answers price, allergen, detail and cafe-info questions from stored data without the reply model.
+- `retrieval` runs the filtered vector search (with a price ceiling for "something cheaper").
+- `response` writes the reply with structured output (`ChatReply`: text plus the dishes it names). A reply that names an unretrieved dish, states a price or makes a safety claim is regenerated once and then replaced by a reply built from data. It also offers the diet question the first time it is relevant.
+- `follow_up` runs last on every path: it asks the allergy question once when the cart has items, warns about cart items that contain a declared allergen, notes cart items whose allergens are not specified, and records the final reply in the conversation history.
 
-The Confirm step exits the graph: the frontend calls the order endpoint, which re-validates the cart against the database and writes the order. UI quantity/special-request changes use `PATCH /api/v1/cart/{session_id}` directly; they do not need an LLM round trip.
+3. **Endpoint, after the graph:** preferences are saved (also when the graph fails), the reply passes the output guardrail for unavailable dishes, the assistant message is saved, and the response carries the reply, suggestion cards, option chips and the current cart.
+
+**Graph state** (`app/llm/state.py`): messages; cafe context, cafe info and menu summary; the query, tapped options, cart lines and intent; the saved preferences `dietary_preference`, `allergens`, `dietary_asked`, `allergens_asked`; per-turn analysis fields; retrieved items, `last_suggested`, response and options. Order type, table number and contact are not part of the graph: they are sent with the order request.
+
+The checkpointer is in memory, keyed by session ID. Diet preference, allergens and the two "already asked" flags are saved to `sessions.preferences` after every turn and loaded on the next one; chat history is restored from `chat_messages` after a restart. The list of last suggested dishes is lost on restart.
+
+The Confirm step never runs in the graph: the frontend calls the order endpoint, which re-validates the cart and writes the order. UI quantity and special-request changes use the cart endpoints directly, with no LLM round trip.
 
 ## 4. Retrieval
 
-1. Parse the request into a semantic query and structured filters (e.g., vegetarian, category).
-2. SQL: `WHERE is_available = true AND <filters>` joined to embeddings, `ORDER BY embedding <=> query_vector LIMIT k`.
-3. Return top-k candidates (with price and dietary fields from the relational table) to the suggest node.
+1. The input model turns the request into a search query; the diet preference, declared allergens and an optional price ceiling come from state.
+2. SQL filters: the session's cafe, `is_available = true`, not deleted, an allowed `diet_label` once a diet is set (`veg` → veg; `egg` → veg, egg; `non_veg` → veg, egg, non_veg; `unclear` items are hidden), no declared allergen in the `allergens` column or as a whole word in the description (shared vocabulary in `app/core/dietary.py`), and `price < ceiling` when the customer asked for something cheaper.
+3. Rank by cosine distance on a `halfvec` HNSW index (`hnsw.iterative_scan = strict_order` so filters never cut the result short) and return the top `RETRIEVAL_TOP_K` (default 5) with price and diet fields.
 
-One embedding per item, built from a text such as "name. description. category. ingredients." No chunking.
+One embedding per item, built from the text `Name / Category / Description / Allergens` (`menu_service.build_embedding_text`). No chunking.
 
 ## 5. Cart mutation and concurrency
 
 1. The frontend reads the cart and its integer `version`.
 2. Quantity steppers and special-request fields call `PATCH /api/v1/cart/{session_id}` with the desired line values and `expected_version`.
-3. In a database transaction, the backend validates the item and quantity, recalculates totals from database prices, and updates the cart only when the stored version still equals `expected_version`; it increments the version on success.
+3. In a database transaction, the backend locks the cart row (`SELECT ... FOR UPDATE`), checks that the stored version still equals `expected_version`, validates the item (same cafe, available, not deleted) and quantity (`CART_MAX_QUANTITY`), and increments the version on success. Totals are computed from database prices on every read.
 4. If two updates race, only the first update against a given version succeeds. The other receives `409` with the latest cart/version and the frontend refreshes/reconciles rather than silently overwriting newer state.
+5. Lines whose dish became unavailable or was removed from the menu stay in the cart as `unavailable_lines`: they are excluded from the total and block ordering until removed.
 
-This compare-and-swap approach is sufficient for the single-cafe v1 workload and avoids adding a separate distributed locking system.
+Cart changes made by chat use the same service and the same version check.
 
 ## 6. Order placement and idempotency
 
 1. Frontend sends session id, order type, table number or contact, and a unique `Idempotency-Key` for the confirmation attempt.
-2. Backend checks whether that key has already been used by the session. If the same request was completed, return the original order response; if the key was reused with a different payload, return `409`.
-3. In one database transaction, backend locks/reads the cart consistently, re-checks availability, recomputes prices from the DB, and inserts `orders`, `order_items` (with name and price snapshots), and the idempotency record.
-4. If anything changed (unavailable item), return a conflict response and the chat handles it; do not record a successful idempotent result for a failed placement.
-5. Return the confirmation payload. The UI states staff will share the final bill and QR.
+2. In one database transaction the backend locks the session row, then checks whether that key was already used by the session: the same request returns the original order, a different request returns `409`.
+3. It checks the session is active, locks the cart, rejects an empty cart (`422`) or a stale `cart_version` (`409` with the current cart), re-checks availability (`409 item_unavailable` with the lines to remove), recomputes prices from the DB, and inserts `orders`, `order_items` (name and price snapshots) and the idempotency record. The cart is emptied and the session marked `completed` in the same transaction.
+4. A failed placement records no idempotency result. A unique-constraint race on the key is answered by replaying the stored order.
+5. The response includes a per-order `access_token`. The customer uses it (`X-Order-Token`) to read the order and to cancel it while it is still `placed` and within `ORDER_CANCEL_WINDOW_SECONDS` (default 120).
 
 The unique idempotency constraint is the final protection against duplicate orders when the user retries after a timeout or double-clicks Confirm.
 
 ## 7. Session and staff security
 
-A UUID session ID is an opaque, hard-to-guess identifier, not authentication by itself. Generate it securely, validate the session on every customer request, scope all cart/order reads and writes to that session, and rate-limit session creation and mutation endpoints as well as chat. The shared staff API key is the v1 baseline; individual staff authentication and role-based permissions can be considered later if staff access expands.
+A UUID session ID is an opaque, hard-to-guess identifier, not authentication by itself. Every customer request validates the session (active, not closed, completed or expired after `SESSION_IDLE_TTL_MINUTES` idle), and all cart/order reads and writes are scoped to it. Chat, session creation, cart, order and staff-login routes are rate-limited (in memory, single worker). Placed orders are read or cancelled only with their access token.
+
+Staff log in with a username and password (`POST /api/v1/staff/login`, salted scrypt hashes in `staff_users`, created with `scripts/seed_staff.py`) and receive a JWT scoped to their cafe. Staff login is disabled until `JWT_SECRET_KEY` is set to a strong secret (at least 32 characters).
 
 ## 8. Data retention
 
-Apply a 30-day default retention period to chat messages and customer contact details. A scheduled cleanup task should delete expired chat messages and clear/anonymize contact details on orders after the period, while retaining non-identifying order records needed for cafe operations. Make the period configurable and decide/document any operational or legal exception before launch.
+`scripts/cleanup_retention.py` (supports `--dry-run`) applies `RETENTION_DAYS` (default 30): it deletes old chat messages and fallback logs, deletes old sessions that never ordered with their carts, clears `orders.contact`, and clears `sessions.preferences` of sessions idle for the period. Order records stay. It should run on a schedule; decide and document any operational or legal exception before launch.
 
 ## 9. Model routing
 
-`backend/config/llm_models.yaml` holds an ordered list (provider, model, timeout). The router tries each in turn on a 429, timeout, or 5xx, and logs every fallback to `llm_fallback_log`. It rotates across models and providers, not across multiple free accounts, which may breach provider terms. If all fail, the user sees a friendly "please try again shortly" message.
+`backend/app/config/llm_models.yaml` holds an ordered list (provider, model, API key variable). One timeout, `LLM_TIMEOUT_SECONDS`, applies to every model. The router tries each in turn on a rate or token limit, timeout, connection error or 5xx, reuses one client per model, and logs every fallback to `llm_fallback_log`. It rotates across models and providers, not across multiple free accounts, which may breach provider terms. If all fail, the user sees a friendly "please try again shortly" message.
 
 ## 10. Guardrails
 
-Lightweight: code validation plus a small classifier prompt. Details in `conversation-design.md`.
+Lightweight code checks, with no extra model call: regex patterns for injection, profanity and off-topic input, and validation of the reply against the menu. Details in `conversation-design.md`.
 
 ## 11. Tech choices and rationale
 
 | Choice | Why |
 |---|---|
 | pgvector over ChromaDB | Already using Postgres; one DB, one backup, joins between menu data and vectors |
-| HNSW index | Candidate approximate-nearest-neighbor index; benchmark against exact search on the actual menu before relying on it, since a few hundred menu items may not justify index overhead |
+| HNSW index (halfvec) | pgvector's HNSW index supports at most 2000 dimensions for `vector`, so the 2048-dimension embeddings are indexed as `halfvec`; benchmark against exact search on the actual menu |
 | LangGraph | The order flow is naturally a state machine with a loop |
 | FastAPI | Async, typed, auto-generated `/docs` |
 | Groq | Fast inference, free tier |
-| Local embedding fallback | Free, adequate for a few hundred menu items |
+| OpenRouter embeddings | One API for embeddings; a local fallback is a possible future addition |
 
 ## 12. Deployment (suggested)
 

@@ -13,6 +13,7 @@ Responsibilities:
 import logging
 from pathlib import Path
 from typing import Any, Type, TypeVar
+import httpx
 import yaml
 from pydantic import BaseModel
 from langchain_groq import ChatGroq
@@ -97,26 +98,6 @@ def load_model_configs() -> list[dict[str, str]]:
 # Model initialization
 # --------------------------------------------------
 
-def resolve_model_name(model_config: dict[str, str]) -> str:
-    """
-    Resolve model names from settings when YAML uses
-    environment-style placeholders.
-    """
-
-    model_name = model_config["model"].strip()
-
-    if model_name.startswith("${") and model_name.endswith("}"):
-        setting_name = model_name[2:-1]
-        model_name = getattr(settings, setting_name, None)
-
-        if not model_name:
-            raise ValueError(
-                f"Model setting '{setting_name}' is not configured."
-            )
-
-    return str(model_name)
-
-
 def create_llm(
     model_config: dict[str, str],
     temperature: float = 0.0,
@@ -126,7 +107,7 @@ def create_llm(
     """
 
     provider = model_config["provider"]
-    model_name = resolve_model_name(model_config)
+    model_name = model_config["model"].strip()
     api_key_name = model_config["api_key_env"]
 
     api_key = getattr(settings, api_key_name, None)
@@ -136,12 +117,16 @@ def create_llm(
             f"{api_key_name} is not configured."
         )
 
+    timeout_seconds = settings.LLM_TIMEOUT_SECONDS
+
     if provider == "groq":
 
         return ChatGroq(
             model=model_name,
             api_key=api_key,
             temperature=temperature,
+            timeout=timeout_seconds,
+            max_retries=0,
         )
 
     elif provider == "openrouter":
@@ -151,6 +136,8 @@ def create_llm(
             api_key=api_key,
             base_url=settings.OPENROUTER_BASE_URL,
             temperature=temperature,
+            timeout=timeout_seconds,
+            max_retries=0,
         )
 
     raise ValueError(
@@ -191,6 +178,31 @@ def is_rate_limit_or_token_error(exception: Exception) -> bool:
         keyword in message
         for keyword in keywords
     )
+
+
+def is_retryable_llm_error(exception: Exception) -> bool:
+    """Return True for transient LLM failures (timeouts, connection errors, 429, 5xx)."""
+    if is_rate_limit_or_token_error(exception):
+        return True
+    if isinstance(exception, (TimeoutError, ConnectionError, httpx.TimeoutException, httpx.TransportError)):
+        return True
+    status_code = getattr(exception, "status_code", None)
+    if isinstance(status_code, int) and (status_code == 429 or 500 <= status_code < 600):
+        return True
+    message = str(exception).lower()
+    transient_keywords = (
+        "timed out",
+        "timeout",
+        "connection error",
+        "connection refused",
+        "service unavailable",
+        "bad gateway",
+        "internal server error",
+        "502",
+        "503",
+        "504",
+    )
+    return any(kw in message for kw in transient_keywords)
 
 
 # --------------------------------------------------
@@ -246,6 +258,17 @@ class LLMRouter:
             structured_output_kwargs or {}
         )
 
+        # Clients are built once per model and reused across calls.
+        self._clients: dict[int, Any] = {}
+
+    def _client(self, index: int, model_config: dict[str, str]) -> Any:
+        if index not in self._clients:
+            llm = create_llm(model_config=model_config, temperature=self.temperature)
+            if self.structured_schema is not None:
+                llm = llm.with_structured_output(self.structured_schema, **self.structured_output_kwargs)
+            self._clients[index] = llm
+        return self._clients[index]
+
     # ----------------------------------------------
     # Structured output
     # ----------------------------------------------
@@ -291,25 +314,13 @@ class LLMRouter:
             provider = model_config["provider"]
 
             try:
-                model_name = resolve_model_name(model_config)
+                model_name = model_config["model"]
 
                 logger.info(
                     f"Trying LLM: {provider} / {model_name}"
                 )
 
-                # Initialize the configured model.
-                llm = create_llm(
-                    model_config=model_config,
-                    temperature=self.temperature,
-                )
-
-                # Apply structured output when a schema is provided.
-                if self.structured_schema is not None:
-
-                    llm = llm.with_structured_output(
-                        self.structured_schema,
-                        **self.structured_output_kwargs,
-                    )
+                llm = self._client(index, model_config)
 
                 # Execute the request.
                 result = llm.invoke(
@@ -344,17 +355,17 @@ class LLMRouter:
 
                 last_error = exc
 
-                is_limit_error = is_rate_limit_or_token_error(exc)
+                is_retryable = is_retryable_llm_error(exc)
 
                 logger.warning(
                     f"LLM failed: {provider}. "
                     f"Model: {model_config['model']}. "
-                    f"Rate/token limit: {is_limit_error}. "
+                    f"Retryable: {is_retryable}. "
                     f"Error: {exc}"
                 )
 
-                # Stop immediately if the error is not retryable.
-                if not is_limit_error:
+                # Stop immediately if the error is not retryable (e.g. auth or validation error).
+                if not is_retryable:
                     raise
 
                 logger.info(
@@ -386,7 +397,7 @@ class LLMRouter:
 # --------------------------------------------------
 
 def get_llm(
-    temperature: float = 0.0,
+    temperature: float = settings.LLM_TEMPERATURE,
 ) -> LLMRouter:
     """
     Create and return an LLM router.

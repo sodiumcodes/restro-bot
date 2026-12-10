@@ -42,8 +42,8 @@ Order identification: dine-in requires a table number; takeaway requires a name 
 
 ### Chat and menu
 - FR-1: Accept free-text requests in English.
-- FR-2: Retrieve candidates via semantic search, filtered first by structured fields (available, veg, category, etc.).
-- FR-3: Only suggest items that are currently available. If an item becomes unavailable mid-order, notify the user and offer alternatives.
+- FR-2: Retrieve candidates via semantic search, filtered first by structured fields (cafe, available, diet, declared allergens, price ceiling).
+- FR-3: Only suggest items that are currently available. If an item in the cart becomes unavailable, it is shown as unavailable, excluded from the total and blocks ordering until the customer removes it; the bot can suggest alternatives.
 - FR-4: Handle vague requests ("something light") by suggesting options or asking at most one clarifying question.
 - FR-5: Politely decline requests for items not on the menu and off-topic questions.
 
@@ -63,7 +63,8 @@ Order identification: dine-in requires a table number; takeaway requires a name 
 - FR-13a: Order confirmation is idempotent; retries of the same confirmation request must return the original order rather than create duplicates.
 
 ### Staff
-- FR-14: Staff can list incoming orders and update status: placed, preparing, ready, completed.
+- FR-14: Staff can list incoming orders and move them forward: placed, preparing, ready, completed.
+- FR-14a: Customers can cancel their own order while it is still `placed`, within a short window (default 120 seconds).
 - FR-15: Staff can toggle item availability without re-embedding.
 - FR-16: Staff can see menu items flagged for review (inferred fields, especially allergens).
 
@@ -74,23 +75,23 @@ Order identification: dine-in requires a table number; takeaway requires a name 
 - FR-20: The ingestion script is validating, idempotent, and re-runnable (`--dry-run` supported); embeddings regenerate only when semantic text (`name`, `category`, `description`, `allergens`) changes.
 
 ### Safety and guardrails
-- FR-21: Input guardrails: prompt-injection detection, off-topic detection, profanity filter, length limit.
+- FR-21: Input guardrails (code checks, no model call): prompt-injection patterns, off-topic keywords, profanity filter, length limit.
 - FR-22: Output guardrails: every dish and price in a response is validated against the database; no invented items; no medical or allergy guarantees; stay on topic.
 - FR-23: If a data field is empty, the bot says "not specified, please check with staff."
 
 ### Reliability
-- FR-24: `llm_router` falls back across an ordered list of models/providers on rate limit (429) or timeout, and logs every fallback.
+- FR-24: `llm_router` falls back across an ordered list of models/providers on rate limits, timeouts, connection errors or 5xx, and logs every fallback.
 
 ## 7. Non-functional requirements
 
 - **Correctness:** zero tolerance for wrong totals; totals are deterministic code.
 - **Latency:** typical bot reply under ~4 seconds on the free tier (target, not guarantee).
 - **Availability under free-tier limits:** graceful degradation through model fallback, with a friendly error if all are exhausted.
-- **Security:** API keys only in environment variables; staff endpoints protected by a shared v1 key; customer session IDs are identifiers, not authentication, so every request must validate and be scoped to its session; rate-limit chat, session creation, and cart/order mutations. Individual staff authentication and role-based permissions are future hardening.
+- **Security:** API keys only in environment variables; staff log in with individual accounts and get a JWT scoped to their cafe; customer session IDs are identifiers, not authentication, so every request must validate and be scoped to its session; placed orders are read or cancelled only with a per-order token; rate-limit chat, session creation, cart/order mutations and staff login. Role-based staff permissions are future hardening.
 - **Concurrency:** concurrent cart changes must not silently overwrite newer state; use a cart version and reject stale writes.
 - **Idempotency:** duplicate Confirm submissions/retries with the same idempotency key must not create multiple orders.
 - **Privacy/retention:** retain chat messages and customer contact details for 30 days by default, then delete/anonymize them through a scheduled cleanup process. Make the period configurable and resolve any exceptions before launch.
-- **Maintainability:** embedding provider and LLM provider each behind a small interface.
+- **Maintainability:** embedding provider and LLM provider each behind a small interface (`EmbeddingService`, `llm_router`).
 - **Privacy:** contact details are used only for staff identification.
 
 ## 8. Success metrics
@@ -107,7 +108,7 @@ Order identification: dine-in requires a table number; takeaway requires a name 
 | Item | Notes |
 |---|---|
 | Groq free-tier limits | Several simultaneous users may hit limits; mitigated by `llm_router`. |
-| OpenRouter embeddings | Availability and cost vary; local sentence-transformers is the fallback. |
+| OpenRouter embeddings | Availability and cost vary; there is no local fallback yet. |
 | Messy menu data | LLM-inferred fields can be wrong; marked inferred, staff review required for allergens. |
 | Allergen safety | Bot never guarantees; defers to staff when uncertain. |
 | Cart update races | Optimistic version checks reject stale cart mutations; frontend refreshes current state. |

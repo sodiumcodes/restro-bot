@@ -2,10 +2,14 @@
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import pandas as pd
-from app.services.diet_inference import find_missing_allergen_warnings
+from app.core.dietary import undeclared_allergen_mentions
 from app.services.menu_service import calculate_content_hash
 
 CAFE_COLUMNS = {"cafe_id", "cafe_name", "tagline", "cuisine", "location"}
+# Optional Cafe sheet columns.
+CAFE_INFO_COLUMNS = (
+    "opening_hours", "wifi", "parking", "restroom", "charging_points", "seating", "payment_methods",
+)
 MENU_COLUMNS = {"cafe_id", "cafe_name", "name", "description", "price", "category", "allergens", "is_available", "url"}
 
 
@@ -33,7 +37,7 @@ def _parse_price(val) -> Decimal:
     return price
 
 
-def _parse_bool(val) -> bool:
+def _parse_bool(val, field: str = "is_available") -> bool:
     if isinstance(val, bool):
         return val
     norm = str(val).strip().lower()
@@ -41,7 +45,7 @@ def _parse_bool(val) -> bool:
         return True
     if norm in {"false", "0", "no"}:
         return False
-    raise ValueError("is_available must be a boolean")
+    raise ValueError(f"{field} must be a boolean")
 
 
 def _parse_allergens(val) -> list[str] | None:
@@ -50,6 +54,17 @@ def _parse_allergens(val) -> list[str] | None:
         return None
     items = [p.strip().lower() for p in str(val).split(",") if p.strip()]
     return items or None
+
+
+def _parse_cafe_info(row) -> dict | None:
+    info = {}
+    for column in CAFE_INFO_COLUMNS:
+        value = row.get(column)
+        # A blank cell means "not listed", so the bot sends the customer to staff.
+        if value is None or _is_missing(value):
+            continue
+        info[column] = _parse_bool(value, column) if column == "wifi" else str(value).strip()
+    return info or None
 
 
 def parse_cafe_workbook(path: Path) -> tuple[dict, list[dict], list[str]]:
@@ -67,12 +82,17 @@ def parse_cafe_workbook(path: Path) -> tuple[dict, list[dict], list[str]]:
         raise ValueError(f"{fname} [Cafe]: expected exactly 1 cafe row, found {len(cafe_df)}")
 
     crow = cafe_df.iloc[0]
+    try:
+        info = _parse_cafe_info(crow)
+    except ValueError as exc:
+        raise ValueError(f"{fname} [Cafe]: {exc}")
     cafe = {
         "cafe_id": _req_text(crow["cafe_id"], "cafe_id"),
         "name": _req_text(crow["cafe_name"], "cafe_name"),
         "tagline": _opt_text(crow["tagline"]),
         "cuisine": _opt_text(crow["cuisine"]),
         "location": _opt_text(crow["location"]),
+        "info": info,
     }
 
     items: list[dict] = []
@@ -103,7 +123,7 @@ def parse_cafe_workbook(path: Path) -> tuple[dict, list[dict], list[str]]:
                 "image_url": _opt_text(row["url"]),
             }
             item["content_hash"] = calculate_content_hash(item)
-            missing_alg = find_missing_allergen_warnings(description, allergens)
+            missing_alg = undeclared_allergen_mentions(description, allergens)
             item["allergen_warnings"] = missing_alg
             if missing_alg:
                 warnings.append(f"{fname} row {row_num} ({name}): description mentions {missing_alg} missing from allergens")

@@ -75,7 +75,7 @@ export default function OrderingPage({ initialSlug = null }) {
   };
 
   const { sessionId, isClosed, setIsClosed, loading: sessionLoading, error: sessionError, refreshSession } = useSession(activeCafe?.id);
-  const { cart, staleNotice, refreshCart, syncCart, addItem, updateItem, removeItem, resetCart } = useCart(sessionId);
+  const { cart, staleNotice, cartError, refreshCart, syncCart, addItem, updateItem, removeItem, resetCart } = useCart(sessionId);
 
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState("");
@@ -293,20 +293,19 @@ export default function OrderingPage({ initialSlug = null }) {
     const name = matchedItem?.name || "Item";
     const itemAllergens = matchedItem?.allergens || [];
 
-    await addItem(itemId, 1);
+    const result = await addItem(itemId, 1);
+    if (!result?.ok) {
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: result?.reason || `Could not add ${name} to your cart.` },
+      ]);
+      return;
+    }
 
     let allergenText = "";
-    let options = null;
 
     if (itemAllergens.length > 0) {
       allergenText = `Added ${name} to your cart.\nContains: ${itemAllergens.join(", ")}.`;
-      options = {
-        key: "allergens",
-        type: "multi_select",
-        options: itemAllergens
-          .map((a) => ({ label: a, value: a.toLowerCase() }))
-          .concat([{ label: "None", value: "none" }]),
-      };
     } else {
       allergenText = `Added ${name} to your cart.\nNo allergens listed in the menu data.`;
     }
@@ -320,7 +319,7 @@ export default function OrderingPage({ initialSlug = null }) {
 
     setMessages((prev) => [
       ...prev,
-      { role: "assistant", content: allergenText, options },
+      { role: "assistant", content: allergenText },
     ]);
   };
 
@@ -460,15 +459,22 @@ export default function OrderingPage({ initialSlug = null }) {
                   <p className="text-gray-400">Ask what you would like to eat or drink today.</p>
                 </div>
               )}
-              {messages.map((m, idx) => (
-                <ChatMessage
-                  key={idx}
-                  message={m}
-                  onAddSuggestion={handleAddItem}
-                  onSelectOption={handleSelectOption}
-                  disabled={sending || isClosed}
-                />
-              ))}
+              {messages.map((m, idx) => {
+                // Only the latest assistant message's option chips should remain clickable.
+                const isLatestAssistant =
+                  m.role === "assistant" &&
+                  idx === messages.findLastIndex((msg) => msg.role === "assistant");
+                return (
+                  <ChatMessage
+                    key={idx}
+                    message={m}
+                    onAddSuggestion={handleAddItem}
+                    onSelectOption={handleSelectOption}
+                    isLatestAssistant={isLatestAssistant}
+                    disabled={sending || isClosed}
+                  />
+                );
+              })}
               {sending && <TypingIndicator />}
               <div ref={messagesEndRef} />
             </div>
@@ -516,6 +522,7 @@ export default function OrderingPage({ initialSlug = null }) {
         <CartPanel
           cart={cart}
           staleNotice={staleNotice}
+          cartError={cartError}
           isOpen={cartOpen}
           onClose={() => setCartOpen(false)}
           onUpdateItem={updateItem}

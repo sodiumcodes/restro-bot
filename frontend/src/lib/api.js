@@ -50,16 +50,20 @@ export const getSessionStatus = (sessionId) => request(`/sessions/${sessionId}`)
 export const closeSession = (sessionId) => request(`/sessions/${sessionId}/close`, { method: "POST" });
 export const getSessionMessages = (sessionId) => request(`/sessions/${sessionId}/messages`);
 
-// Chat endpoint returning assistant message, suggestions, and cart snapshot
+// Chat endpoint returning assistant message, suggestions, and cart snapshot (30s timeout for multi-step LLM + embedding)
 export const sendChatMessage = (sessionId, message, selectedOptions = null) =>
-  request("/chat", {
-    method: "POST",
-    body: JSON.stringify({
-      session_id: sessionId,
-      message,
-      ...(selectedOptions ? { selected_options: selectedOptions } : {}),
-    }),
-  });
+  request(
+    "/chat",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        session_id: sessionId,
+        message,
+        ...(selectedOptions ? { selected_options: selectedOptions } : {}),
+      }),
+    },
+    30000
+  );
 
 // Cart endpoints for optimistic concurrency
 export const getCart = (sessionId) => request(`/cart/${sessionId}`);

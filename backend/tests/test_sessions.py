@@ -3,7 +3,6 @@
 Tests for customer session management.
 """
 
-from datetime import datetime, timezone
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -77,76 +76,6 @@ def test_get_missing_chat_session():
     )
 
     assert result is None
-
-
-def test_get_or_create_existing_session(monkeypatch):
-    """Verify that an existing session is reused."""
-
-    db = MagicMock()
-    session_id = uuid4()
-
-    expected_session = MagicMock(spec=ChatSession)
-
-    monkeypatch.setattr(
-        session_service,
-        "get_chat_session",
-        lambda db, session_id: expected_session,
-    )
-
-    result = session_service.get_or_create_chat_session(
-        db=db,
-        session_id=session_id,
-    )
-
-    assert result == expected_session
-
-
-def test_get_or_create_missing_session(monkeypatch):
-    """Verify that an invalid supplied ID raises an exception."""
-
-    db = MagicMock()
-
-    monkeypatch.setattr(
-        session_service,
-        "get_chat_session",
-        lambda db, session_id: None,
-    )
-
-    with pytest.raises(session_service.SessionNotFoundError):
-        session_service.get_or_create_chat_session(
-            db=db,
-            session_id=uuid4(),
-        )
-
-
-def test_update_session_activity(monkeypatch):
-    """Verify that the last activity timestamp is updated."""
-
-    db = MagicMock()
-    chat_session = MagicMock(spec=ChatSession)
-
-    monkeypatch.setattr(
-        session_service,
-        "get_chat_session",
-        lambda db, session_id: chat_session,
-    )
-
-    result = session_service.update_session_activity(
-        db=db,
-        session_id=uuid4(),
-    )
-
-    assert result == chat_session
-
-    assert isinstance(
-        chat_session.last_active,
-        datetime,
-    )
-
-    assert chat_session.last_active.tzinfo is not None
-
-    db.commit.assert_called_once()
-    db.refresh.assert_called_once_with(chat_session)
 
 
 def test_session_endpoint_create_success(monkeypatch):

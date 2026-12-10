@@ -8,6 +8,26 @@ import time
 from fastapi import Header, HTTPException, status
 from app.core.config import settings
 
+_OLD_DEFAULT_JWT_SECRET = "dev-staff-jwt-secret-change-in-prod"
+_MIN_JWT_SECRET_LENGTH = 32
+
+
+def is_jwt_secret_valid(secret: str | None) -> bool:
+    """Return True only when JWT_SECRET_KEY is configured, non-default, and at least 32 chars."""
+    if not secret or secret == _OLD_DEFAULT_JWT_SECRET:
+        return False
+    return len(secret) >= _MIN_JWT_SECRET_LENGTH
+
+
+def _require_jwt_secret() -> str:
+    """Return a validated JWT signing secret or raise RuntimeError."""
+    secret = settings.JWT_SECRET_KEY
+    if not is_jwt_secret_valid(secret):
+        raise RuntimeError(
+            "JWT_SECRET_KEY must be set to a strong secret of at least 32 characters."
+        )
+    return secret  # type: ignore[return-value]
+
 
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
@@ -46,18 +66,20 @@ def create_staff_token(username: str, cafe_id: str) -> str:
     }
     payload = _b64url_encode(json.dumps(payload_data, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{header}.{payload}".encode("ascii")
-    sig = hmac.new(settings.JWT_SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    secret = _require_jwt_secret()
+    sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
     return f"{header}.{payload}.{_b64url_encode(sig)}"
 
 
 def decode_staff_token(token: str) -> dict:
     """Decode and validate an HS256 staff JWT."""
+    secret = _require_jwt_secret()
     parts = token.split(".")
     if len(parts) != 3:
         raise ValueError("Invalid token format.")
     header_b64, payload_b64, sig_b64 = parts
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-    expected_sig = hmac.new(settings.JWT_SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
     if not hmac.compare_digest(_b64url_decode(sig_b64), expected_sig):
         raise ValueError("Invalid token signature.")
     payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))

@@ -1,9 +1,16 @@
 "use client";
 
 import SuggestionCard from "./SuggestionCard";
+import OptionChips from "./OptionChips";
 
 // Message bubble supporting user messages and assistant replies with suggestion cards
-export default function ChatMessage({ message, onAddSuggestion, disabled }) {
+export default function ChatMessage({
+  message,
+  onAddSuggestion,
+  onSelectOption,
+  isLatestAssistant = false,
+  disabled,
+}) {
   const isUser = message.role === "user";
 
   return (
@@ -30,6 +37,15 @@ export default function ChatMessage({ message, onAddSuggestion, disabled }) {
             />
           ))}
         </div>
+      )}
+
+      {/* Render interactive option chips; only the latest assistant message is clickable */}
+      {!isUser && message.options && (
+        <OptionChips
+          optionGroup={message.options}
+          onSelect={onSelectOption}
+          disabled={disabled || !isLatestAssistant}
+        />
       )}
     </div>
   );

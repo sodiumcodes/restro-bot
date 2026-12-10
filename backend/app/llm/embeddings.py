@@ -13,10 +13,7 @@ import math
 from typing import Sequence
 from openai import OpenAI
 from app.core.config import settings
-
-class EmbeddingError(Exception):
-    """Raised when embedding generation or validation fails."""
-
+from app.errors.embedding_error import EmbeddingError
 
 class EmbeddingService:
     """Generates and validates menu and query embeddings."""

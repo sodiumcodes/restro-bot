@@ -2,6 +2,7 @@
 from unittest.mock import MagicMock
 from uuid import uuid4
 import pytest
+from app.errors.session_error import SessionNotFoundError
 from app.services import cart_service, retention_service
 
 
@@ -14,6 +15,7 @@ def test_retention_dry_run_does_not_mutate():
         [uuid4()], # expired unattached sessions
         [uuid4()], # expired carts
         [101],     # expired orders with contact
+        [uuid4()], # idle sessions still holding preferences
     ]
 
     counts = retention_service.cleanup_retention(db=db, days=30, dry_run=True)
@@ -23,6 +25,7 @@ def test_retention_dry_run_does_not_mutate():
     assert counts["sessions"] == 1
     assert counts["carts"] == 1
     assert counts["orders_anonymized"] == 1
+    assert counts["preferences_cleared"] == 1
 
     # Under dry-run, no deletes or commits should be executed
     db.execute.assert_not_called()
@@ -37,6 +40,7 @@ def test_retention_executes_deletions_and_anonymization():
         [uuid4()], # expired unattached sessions
         [],        # expired carts
         [101],     # expired orders with contact
+        [],        # idle sessions still holding preferences
     ]
 
     counts = retention_service.cleanup_retention(db=db, days=30, dry_run=False)
@@ -58,7 +62,7 @@ def test_session_isolation_prevents_cross_session_access():
     db.scalar.return_value = None
     db.execute.return_value.scalar_one_or_none.return_value = None
 
-    with pytest.raises(cart_service.SessionNotFoundError):
+    with pytest.raises(SessionNotFoundError):
         cart_service.get_cart(db, session_id=session_a)
 
     # Scoping strictly validates session identity and never cross-queries

@@ -30,10 +30,9 @@ class CartItemUpdate(BaseModel):
     @field_validator("special_request", mode="before")
     @classmethod
     def clean_special_request(cls, value: str | None) -> str | None:
-        # Strip whitespace and store empty notes as None
+        # Strip whitespace but keep "" so update_item can distinguish "clear note" from "unchanged" (None).
         if isinstance(value, str):
-            cleaned = value.strip()
-            return cleaned if cleaned else None
+            return value.strip()
         return value
 
 class CartItemRemove(BaseModel):
@@ -53,12 +52,18 @@ class CartLineResponse(BaseModel):
     special_request: str | None = None
     allergens: list[str] = Field(default_factory=list)
 
+class UnavailableCartLine(BaseModel):
+    """A cart line that can no longer be ordered and has to be removed."""
+    item_id: int
+    name: str
+
 class CartResponse(BaseModel):
     """Full cart response including optimistic concurrency version and totals."""
     session_id: UUID
     version: int
     lines: list[CartLineResponse] = Field(default_factory=list)
     total: Decimal = Field(default=Decimal("0.00"))
+    unavailable_lines: list[UnavailableCartLine] = Field(default_factory=list)
 
     @property
     def items(self) -> list[CartLineResponse]:

@@ -1,12 +1,14 @@
 "use client";
 
 import CartItem from "./CartItem";
+import UnavailableItems from "./UnavailableItems";
 import CancelOrderButton from "./CancelOrderButton";
 
 // Responsive cart display rendering as bottom sheet on mobile and sidebar on desktop
 export default function CartPanel({
   cart,
   staleNotice,
+  cartError = null,
   isOpen,
   onClose,
   onUpdateItem,
@@ -21,6 +23,7 @@ export default function CartPanel({
   const isCancelled = completedOrder?.status === "cancelled";
   const lines = isOrderPlaced ? (completedOrder.items || []) : (cart.lines || []);
   const hasItems = lines.length > 0;
+  const unavailable = isOrderPlaced ? [] : (cart.unavailable_lines || []);
   const displayTotal = isOrderPlaced ? completedOrder.total : cart.total;
 
   return (
@@ -58,9 +61,17 @@ export default function CartPanel({
           </div>
         )}
 
+        {/* Visible cart mutation error banner */}
+        {!isOrderPlaced && cartError && (
+          <div className="p-2.5 mx-4 mt-2 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+            {cartError}
+          </div>
+        )}
+
         {/* Items list */}
         <div className="flex-1 overflow-y-auto px-4 py-2">
-          {!hasItems ? (
+          <UnavailableItems items={unavailable} onRemove={onRemoveItem} disabled={disabled} />
+          {!hasItems && unavailable.length === 0 ? (
             <div className="py-8 text-center text-xs text-gray-400">Your cart is currently empty.</div>
           ) : isOrderPlaced ? (
             <div className="divide-y divide-gray-100">
@@ -116,7 +127,7 @@ export default function CartPanel({
             <button
               type="button"
               onClick={onCheckout}
-              disabled={disabled || !hasItems}
+              disabled={disabled || !hasItems || unavailable.length > 0}
               className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-semibold rounded-lg shadow-sm transition-colors"
             >
               Review & Order

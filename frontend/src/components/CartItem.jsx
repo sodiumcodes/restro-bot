@@ -1,10 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 
 // Line item row with quantity stepper and inline special request input
 export default function CartItem({ item, onUpdate, onRemove, disabled }) {
   const [note, setNote] = useState(item.special_request || "");
+
+  // Keep local input in sync when server state updates (e.g. after 409 refresh or clearing).
+  useEffect(() => {
+    setNote(item.special_request || "");
+  }, [item.special_request]);
 
   // Commit special request text changes to the backend
   const handleSaveNote = () => {

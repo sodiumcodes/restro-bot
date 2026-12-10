@@ -1,5 +1,6 @@
 from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, Integer, Text, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -32,6 +33,12 @@ class Cafe(Base):
 
     location: Mapped[str | None] = mapped_column(
         Text,
+        nullable=True,
+    )
+
+    # Details a seated customer asks about: opening hours, Wi-Fi, parking and so on.
+    info: Mapped[dict | None] = mapped_column(
+        JSONB(none_as_null=True),
         nullable=True,
     )
 
