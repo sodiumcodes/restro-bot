@@ -69,8 +69,8 @@ def test_a_bad_reply_is_retried_and_then_replaced(bad):
     assert len(llm.prompts) == 2
     assert result["response"] != bad.reply
     assert "Brownie" in result["response"] and "₹" not in result["response"]
-    # Rejected text must not enter conversation memory.
-    assert [m.content for m in result["messages"]] == [result["response"]]
+    # Rejected text must not enter conversation memory: only the follow-up step records the final reply.
+    assert "messages" not in result
 
 
 def test_good_reply_passes_with_one_call():
@@ -110,7 +110,7 @@ def test_fallback_without_dishes_and_with_an_allergy():
     empty = _run(_LLM(bad, bad), retrieved_items=[])["response"]
     assert "Truffle" not in empty and empty
 
-    allergic = _run(_LLM(bad, bad), allergy_status="has_allergies", allergens=["peanuts"])["response"]
+    allergic = _run(_LLM(bad, bad), allergens=["peanuts"])["response"]
     assert "staff" in allergic
 
 

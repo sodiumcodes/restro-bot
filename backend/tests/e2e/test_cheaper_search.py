@@ -27,7 +27,7 @@ def test_only_dishes_below_the_limit_are_found(db_session, monkeypatch):
     db_session.commit()
 
     found = retrieval.MenuRetriever(top_k=5).retrieve(
-        "no-preference", "none", [], "food", cafe_id="CAFE001", max_price=Decimal("220.00"))
+        "no_preference", [], "food", cafe_id="CAFE001", max_price=Decimal("220.00"))
 
     # Strictly cheaper; the unavailable Cold Coffee stays hidden.
     assert [i["name"] for i in found] == ["Brownie"]

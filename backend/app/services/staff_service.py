@@ -3,25 +3,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.security import create_staff_token, verify_password
 from app.database.models import MenuItem, Order, StaffUser
+from app.errors.menu_error import MenuItemNotFoundError
+from app.errors.order_error import OrderNotFoundError
+from app.errors.staff_error import InvalidStatusTransitionError, StaffAuthError
 from app.schemas.order_schema import OrderResponse
 from app.schemas.staff_schema import MenuItemStaffResponse, StaffLoginResponse
 from app.services.menu_service import calculate_content_hash
 from app.services.order_service import _format_order
-
-class StaffError(Exception):
-    """Base staff error."""
-
-class StaffAuthError(StaffError):
-    """Raised when staff login credentials are invalid."""
-
-class OrderNotFoundError(StaffError):
-    """Raised when the requested order does not exist."""
-
-class MenuItemNotFoundError(StaffError):
-    """Raised when the requested menu item does not exist."""
-
-class InvalidStatusTransitionError(StaffError):
-    """Raised when an order status change is not permitted."""
 
 # Defines the allowed status transitions for an order.
 # Each status maps to a set of statuses it can transition into.
@@ -95,9 +83,7 @@ def update_order_status(
     cafe_id: str,
 ) -> OrderResponse:
     """Update a cafe-scoped order's status after validating the transition under a row lock."""
-    stmt = select(Order).where(Order.id == order_id, Order.cafe_id == cafe_id).with_for_update()
-    scalar_order = db.scalar(stmt)
-    order = scalar_order if isinstance(scalar_order, Order) else None
+    order = db.scalar(select(Order).where(Order.id == order_id, Order.cafe_id == cafe_id).with_for_update())
     if not order:
         raise OrderNotFoundError(f"Order {order_id} not found.")
 

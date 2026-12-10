@@ -89,7 +89,7 @@ def test_an_allergen_that_is_not_listed_is_referred_to_staff():
 
 def test_an_allergy_declared_earlier_is_checked_too():
     bot = _Bot()
-    bot.ask("I am allergic to soy", intent="preference_only", allergy_status="has_allergies", allergens=["soy"])
+    bot.ask("I am allergic to soy", intent="preference_only", allergens=["soy"])
     reply = bot.ask("is the walnut brownie ok?", asks_allergens=True, asked_dishes=["walnut brownie"])
     assert "For soy, please confirm with our staff." in reply
 
@@ -116,11 +116,11 @@ def test_questions_without_a_named_dish_use_the_normal_flow():
 def test_dish_details_come_from_its_menu_fields():
     bot = _Bot()
     # A declared nut allergy must not stop the bot answering about a dish with nuts.
-    bot.ask("I am allergic to nuts", intent="preference_only", allergy_status="has_allergies", allergens=["nuts"])
+    bot.ask("I am allergic to nuts", intent="preference_only", allergens=["nuts"])
     reply = bot.ask("what is in the walnut brownie?", asks_details=True, asked_dishes=["walnut brownie"])
     assert "Warm chocolate brownie with walnuts." in reply and "Dessert" in reply
     assert "contains egg" in reply and "based on the menu description" in reply
-    assert "tree nuts, egg" in reply and "includes nuts" in reply and "confirm" in reply
+    assert "tree nuts, egg" in reply and "includes tree nuts" in reply and "confirm" in reply
 
 
 def test_unconfirmed_diet_and_blank_allergens_are_referred_to_staff():

@@ -55,10 +55,11 @@ class Settings(BaseSettings):
     # LLM router configuration
     LLM_MODELS_CONFIG: str = "app/config/llm_models.yaml"
     LLM_TEMPERATURE: float = 0.0
-    LLM_MAX_RETRIES: int = 2
     LLM_TIMEOUT_SECONDS: float = 15.0
     PRIMARY_LLM_PROVIDER: str = "groq"
     GROQ_API_KEY: str | None = None
+
+    # Staff authentication (staff login is disabled until a strong secret is set)
     JWT_SECRET_KEY: str | None = None
     JWT_EXPIRE_MINUTES: int = 480
 

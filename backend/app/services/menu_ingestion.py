@@ -2,7 +2,7 @@
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import pandas as pd
-from app.services.diet_inference import find_missing_allergen_warnings
+from app.core.dietary import undeclared_allergen_mentions
 from app.services.menu_service import calculate_content_hash
 
 CAFE_COLUMNS = {"cafe_id", "cafe_name", "tagline", "cuisine", "location"}
@@ -123,7 +123,7 @@ def parse_cafe_workbook(path: Path) -> tuple[dict, list[dict], list[str]]:
                 "image_url": _opt_text(row["url"]),
             }
             item["content_hash"] = calculate_content_hash(item)
-            missing_alg = find_missing_allergen_warnings(description, allergens)
+            missing_alg = undeclared_allergen_mentions(description, allergens)
             item["allergen_warnings"] = missing_alg
             if missing_alg:
                 warnings.append(f"{fname} row {row_num} ({name}): description mentions {missing_alg} missing from allergens")

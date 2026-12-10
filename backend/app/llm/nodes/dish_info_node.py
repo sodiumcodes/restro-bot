@@ -3,10 +3,8 @@ import re
 from decimal import Decimal
 from typing import Any
 
-from langchain_core.messages import AIMessage
-
+from app.core.dietary import has_allergen_conflict
 from app.llm.nodes.cafe_info import cafe_answers
-from app.llm.retrieval import has_allergen_conflict, normalize_allergens
 from app.llm.state import AgentState
 
 # A short name such as "pizza" can match many dishes; keep the answer readable.
@@ -50,7 +48,7 @@ def _allergen_answer(item: dict, concerns: list[str]) -> str:
         return f"The menu doesn't specify allergens for {item['name']}, so please confirm with our staff."
 
     answer = f"{item['name']} lists these allergens: {', '.join(listed)}."
-    matched = [c for c in concerns if has_allergen_conflict(listed, "", normalize_allergens([c]))]
+    matched = [c for c in concerns if has_allergen_conflict(listed, "", [c])]
     others = [c for c in concerns if c not in matched]
     if matched:
         answer += f" That includes {', '.join(matched)}, which you asked about or mentioned."
@@ -126,8 +124,7 @@ def _dish_answer(state: AgentState) -> str:
 def answer_from_data(state: AgentState) -> dict[str, Any]:
     parts = [_dish_answer(state)] if is_dish_question(state) else []
     parts += cafe_answers(state.get("cafe_topics") or [], state.get("cafe_info") or {})
-    response = " ".join(parts)
-    return {"response": response, "messages": [AIMessage(content=response)]}
+    return {"response": " ".join(parts)}
 
 
 def needs_data_answer(state: AgentState) -> bool:

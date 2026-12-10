@@ -5,6 +5,8 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 import pytest
 from app.database.models import Cart, ChatSession, MenuItem
+from app.errors.cart_error import CartValidationError, StaleCartError
+from app.errors.session_error import SessionCompletedError, SessionNotFoundError
 from app.services import cart_service
 
 
@@ -55,14 +57,14 @@ def test_remove_item():
 def test_unavailable_item_rejected():
     sid, item = uuid4(), MenuItem(id=2, name="Cake", price=Decimal("200.00"), is_available=False, deleted_at=None)
     db = _mock_db(item=item, cart=Cart(session_id=sid, state={"lines": []}, version=1))
-    with pytest.raises(cart_service.MenuItemError, match="unavailable"):
+    with pytest.raises(CartValidationError, match="unavailable"):
         cart_service.add_item(db, sid, item_id=2, quantity=1, special_request=None, expected_version=1)
 
 
 def test_max_quantity_rejected():
     sid, item = uuid4(), MenuItem(id=1, name="Coffee", price=Decimal("150.00"), is_available=True, deleted_at=None)
     db = _mock_db(item=item, cart=Cart(session_id=sid, state={"lines": []}, version=1))
-    with pytest.raises(cart_service.MenuItemError, match="between 1 and 10"):
+    with pytest.raises(CartValidationError, match="between 1 and 10"):
         cart_service.add_item(db, sid, item_id=1, quantity=11, special_request=None, expected_version=1)
 
 
@@ -70,7 +72,7 @@ def test_stale_version_raises_409():
     sid, item = uuid4(), MenuItem(id=1, name="Coffee", price=Decimal("150.00"), is_available=True, deleted_at=None)
     cart = Cart(session_id=sid, state={"lines": [{"item_id": 1, "quantity": 1}]}, version=3)
     db = _mock_db(item=item, cart=cart)
-    with pytest.raises(cart_service.StaleCartVersionError) as exc_info:
+    with pytest.raises(StaleCartError) as exc_info:
         cart_service.add_item(db, sid, item_id=1, quantity=1, special_request=None, expected_version=2)
     assert exc_info.value.current_cart.version == 3
 
@@ -78,14 +80,14 @@ def test_stale_version_raises_409():
 def test_session_with_existing_order_rejected():
     sid = uuid4()
     db = _mock_db(order_exists=True)
-    with pytest.raises(cart_service.SessionClosedError):
+    with pytest.raises(SessionCompletedError):
         cart_service.get_cart(db, sid)
 
 
 def test_unknown_session_rejected():
     sid = uuid4()
     db = _mock_db(session_exists=False)
-    with pytest.raises(cart_service.SessionNotFoundError):
+    with pytest.raises(SessionNotFoundError):
         cart_service.get_cart(db, sid)
 
 

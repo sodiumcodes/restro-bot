@@ -1,78 +1,41 @@
-"""Tests for cafe-scoped retrieval, SQL hard filters, allergen matching, and diet filtering."""
+"""Tests for cafe-scoped retrieval filters: diet and allergens run in SQL with word boundaries."""
 import pytest
+from sqlalchemy.dialects import postgresql
 from app.llm import retrieval
 
 
-def test_build_menu_filters_base_and_allergens():
-    base = retrieval.build_menu_filters(cafe_id="CAFE001", allergy_status="none", allergens=[])
+def _sql(conditions) -> str:
+    return " AND ".join(str(c.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})) for c in conditions)
+
+
+def test_base_filters_without_preferences():
+    base = retrieval.build_menu_filters(cafe_id="CAFE001", dietary_preference="no_preference", allergens=[])
     assert len(base) == 3
 
-    with_alg = retrieval.build_menu_filters(cafe_id="CAFE001", allergy_status="has_allergies", allergens=[" Nuts ", "DAIRY", ""])
-    assert len(with_alg) > 4
 
-    with pytest.raises(ValueError, match="Specific allergens are required"):
-        retrieval.build_menu_filters(cafe_id="CAFE001", allergy_status="has_allergies", allergens=[" ", ""])
-
-    with pytest.raises(ValueError, match="Allergy status"):
-        retrieval.build_menu_filters(cafe_id="CAFE001", allergy_status="invalid", allergens=[])
-
-
-def test_allergen_normalization_and_keyword_conflict():
-    tokens = retrieval.normalize_allergens(["Peanuts,  Milk "])
-    assert "peanut" in tokens and "nut" in tokens and "milk" in tokens and "dairy" in tokens
-
-    # Description keyword conflict triggers even when allergens column is None (blank)
-    assert retrieval.has_allergen_conflict(None, "Mini idlis tossed in ghee and podi", retrieval.normalize_allergens(["milk"])) is True
-    assert retrieval.has_allergen_conflict(["Peanut"], "Crisp salad", retrieval.normalize_allergens(["nuts"])) is True
-    assert retrieval.has_allergen_conflict(None, "Steamed idli with sambar", retrieval.normalize_allergens(["nuts"])) is False
-
-
-@pytest.mark.parametrize(
-    "selected_option, item_allergens, description",
-    [
-        ("milk", ["dairy"], "Steamed rice cake"),
-        ("milk", None, "Tossed in ghee and butter"),
-        ("gluten", ["gluten"], "Crispy toast"),
-        ("gluten", None, "Made with whole wheat flour"),
-        ("peanuts", ["peanuts"], "Thai salad"),
-        ("peanuts", None, "Topped with roasted peanut"),
-        ("tree nuts", ["nuts"], "Chocolate brownie"),
-        ("tree nuts", None, "Rich cashew and almond korma"),
-        ("tree nuts", None, "Caramelized pecan tart"),
-        ("egg", ["egg"], "Fluffy breakfast"),
-        ("egg", None, "Poached eggs on toast"),
-        ("soy", ["soy"], "Stir fry"),
-        ("soy", None, "Glazed in soya sauce"),
-        ("shellfish", ["shellfish"], "Coastal curry"),
-        ("shellfish", None, "Garlic butter prawn fry"),
-        ("sesame", ["sesame"], "Hummus bowl"),
-        ("sesame", None, "Drizzled with tahini dressing"),
-        ("lactose", ["milk"], "Iced coffee"),
-        ("lactose", None, "Whipped cream topping"),
-    ],
-)
-def test_selectable_allergens_match_column_and_description(selected_option, item_allergens, description):
-    tokens = retrieval.normalize_allergens([selected_option])
-    assert retrieval.has_allergen_conflict(item_allergens, description, tokens) is True
-
-
-def test_filter_by_diet_label():
-    items = [
-        {"name": "Idli", "diet_label": "veg"},
-        {"name": "Omelette", "diet_label": "egg"},
-        {"name": "Chicken", "diet_label": "non_veg"},
-        {"name": "Mystery", "diet_label": "unclear"},
-    ]
-    assert [i["name"] for i in filter_items(items, "veg")] == ["Idli"]
-    assert [i["name"] for i in filter_items(items, "egg")] == ["Idli", "Omelette"]
-    assert [i["name"] for i in filter_items(items, "non-veg")] == ["Idli", "Omelette", "Chicken"]
-    assert len(filter_items(items, "no-preference")) == 4
+def test_diet_preference_filters_in_sql():
+    sql = _sql(retrieval.build_menu_filters(cafe_id="CAFE001", dietary_preference="egg", allergens=[]))
+    assert "diet_label IN ('veg', 'egg')" in sql or "diet_label IN ('egg', 'veg')" in sql
+    # Legacy hyphenated input is still understood.
+    assert len(retrieval.build_menu_filters("CAFE001", "non-veg", [])) == 4
     with pytest.raises(ValueError, match="Unsupported dietary preference"):
-        filter_items(items, "keto")
+        retrieval.build_menu_filters("CAFE001", "keto", [])
 
 
-def filter_items(items, pref):
-    return retrieval.filter_by_diet_label(items, pref)
+def test_allergen_filters_use_word_boundaries_and_aliases():
+    pattern = retrieval.allergen_regex(["Dairy"])
+    assert pattern.startswith(r"\m(") and pattern.endswith(r")s?\M")
+    assert "ghee" in pattern and "paneer" in pattern
+
+    # Nuts and peanuts are avoided together.
+    nut_pattern = retrieval.allergen_regex(["peanuts"])
+    assert "peanut" in nut_pattern and "cashew" in nut_pattern
+
+    filters = retrieval.build_menu_filters("CAFE001", "no_preference", ["milk"])
+    assert len(filters) == 5  # base 3 + allergens column + description
+
+    assert retrieval.allergen_regex([]) is None
+    assert retrieval.allergen_regex([" ", ""]) is None
 
 
 def test_retrieve_rejects_empty_query_and_wrong_dimension(monkeypatch):
@@ -86,8 +49,9 @@ def test_retrieve_rejects_empty_query_and_wrong_dimension(monkeypatch):
     monkeypatch.setattr(retrieval.settings, "EMBEDDING_DIM", 384)
     monkeypatch.setattr(retrieval, "EmbeddingService", FakeEmbeddingService)
     retriever = retrieval.MenuRetriever()
+    assert retriever.top_k == retrieval.settings.RETRIEVAL_TOP_K
 
     with pytest.raises(ValueError, match="query cannot be empty"):
-        retriever.retrieve("veg", "none", [], "   ", cafe_id="CAFE001")
+        retriever.retrieve("veg", [], "   ", cafe_id="CAFE001")
     with pytest.raises(ValueError, match="dimension does not match"):
-        retriever.retrieve("veg", "none", [], "spicy food", cafe_id="CAFE001")
+        retriever.retrieve("veg", [], "spicy food", cafe_id="CAFE001")

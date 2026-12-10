@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.api.v1.endpoints import chat_endpoint
 from app.llm.graph import build_graph
 from app.llm.models import ChatReply, UserInputAnalysis
+from app.schemas.cart_schema import CartResponse
 from app.schemas.chat_schema import ChatRequest, SelectedOptions
 from app.services import session_service
 
@@ -21,7 +22,7 @@ class _LLM:
 
     def _analyse(self, messages):
         if "allergic" in messages[-1].content:
-            return UserInputAnalysis(intent="recommendation", allergy_status="has_allergies", allergens=["peanuts"])
+            return UserInputAnalysis(intent="recommendation", allergens=["peanuts"])
         return UserInputAnalysis(intent="recommendation")
 
 
@@ -39,7 +40,6 @@ class _Chat:
         for name, value in {
             "validate_session_active": lambda **kw: self.row,
             "save_chat_message": lambda **kw: None,
-            "update_session_activity": lambda **kw: None,
             "get_chat_history": lambda **kw: [],
             "get_cafe_menu_summary": lambda **kw: [],
             "save_preferences": self._save,
@@ -47,15 +47,16 @@ class _Chat:
             monkeypatch.setattr(chat_endpoint, name, value)
         monkeypatch.setattr(chat_endpoint.chat_limiter, "check", lambda *a, **kw: None)
         monkeypatch.setattr(chat_endpoint.chat_ip_limiter, "check", lambda *a, **kw: None)
-        monkeypatch.setattr(chat_endpoint.cart_service, "get_cart", lambda db, sid: self.cart)
+        monkeypatch.setattr(chat_endpoint.cart_service, "cart_snapshot",
+                            lambda db, sid, cafe_id=None: self.cart or CartResponse(session_id=sid, version=1))
 
     def _save(self, db, session_id, state):
         self.row.preferences = session_service.pick_preferences(state)
 
-    def _retrieve(self, dietary, allergy_status, allergens, query, cafe_id):
+    def _retrieve(self, dietary_preference, allergens, query, cafe_id, **kwargs):
         if self.retrieval_error:
             raise self.retrieval_error
-        self.retrievals.append((dietary, allergy_status, list(allergens)))
+        self.retrievals.append((dietary_preference, list(allergens)))
         return []
 
     def restart(self):
@@ -66,7 +67,7 @@ class _Chat:
         request = MagicMock()
         request.app.state.graph = self.graph
         db = MagicMock()
-        db.get.return_value = SimpleNamespace(name="Test Cafe", tagline=None, cuisine=None)
+        db.get.return_value = SimpleNamespace(name="Test Cafe", tagline=None, cuisine=None, info=None)
         payload = ChatRequest(session_id=self.session_id, message=message,
                               selected_options=SelectedOptions(**options) if options else None)
         return await chat_endpoint.chat(payload=payload, request=request, db=db)
@@ -79,9 +80,9 @@ async def test_allergies_and_asked_flags_survive_a_restart(monkeypatch):
     chat.restart()
     await chat.say("suggest something")
 
-    assert chat.retrievals[-1] == ("no-preference", "has_allergies", ["peanuts"])
+    assert chat.retrievals[-1] == ("no_preference", ["peanuts"])
     state = await chat.graph.aget_state({"configurable": {"thread_id": str(chat.session_id)}})
-    assert state.values["allergens_asked"] is True and state.values["allergens_confirmed"] is True
+    assert state.values["allergens_asked"] is True and state.values["allergens"] == ["peanuts"]
 
 
 @pytest.mark.asyncio
@@ -89,9 +90,9 @@ async def test_saved_preferences_win_over_stale_memory(monkeypatch):
     chat = _Chat(monkeypatch)
     await chat.say("suggest something")
     # Another server process recorded these since this one last saw the session.
-    chat.row.preferences = {**chat.row.preferences, "allergy_status": "has_allergies", "allergens": ["soy"]}
+    chat.row.preferences = {**chat.row.preferences, "allergens": ["soy"], "allergens_asked": True}
     await chat.say("suggest something")
-    assert chat.retrievals[-1][1:] == ("has_allergies", ["soy"])
+    assert chat.retrievals[-1][1] == ["soy"]
 
 
 @pytest.mark.asyncio
@@ -99,7 +100,7 @@ async def test_tapped_options_override_saved_preferences(monkeypatch):
     chat = _Chat(monkeypatch)
     await chat.say("I am allergic to peanuts")
     await chat.say("suggest something", allergens=["none"], dietary="veg")
-    assert chat.retrievals[-1] == ("veg", "none", [])
+    assert chat.retrievals[-1] == ("veg", [])
     assert chat.row.preferences["allergens"] == [] and chat.row.preferences["dietary_preference"] == "veg"
 
 

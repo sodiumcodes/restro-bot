@@ -20,14 +20,14 @@ class _LLM:
 
     def _analyse(self, messages):
         if "allergic" in messages[-1].content:
-            return UserInputAnalysis(intent="recommendation", allergy_status="has_allergies", allergens=["peanuts"])
+            return UserInputAnalysis(intent="recommendation", allergens=["peanuts"])
         return UserInputAnalysis(intent="recommendation")
 
 
 def test_preferences_persist_per_session_and_expire(client, db_session):
     seen = []
 
-    def retrieve(dietary, allergy_status, allergens, query, cafe_id):
+    def retrieve(dietary_preference, allergens, query, cafe_id, **kwargs):
         seen.append(list(allergens))
         return []
 
@@ -48,7 +48,7 @@ def test_preferences_persist_per_session_and_expire(client, db_session):
     say(allergic, "suggest something")
     assert seen[-1] == ["peanuts"]
     say(other, "suggest something")
-    assert seen[-1] == [] and stored(other)["allergens"] == []
+    assert seen[-1] == [] and stored(other).get("allergens", []) == []
 
     db_session.execute(text("UPDATE sessions SET last_active = now() - interval '60 days' WHERE id = :id"),
                        {"id": allergic})

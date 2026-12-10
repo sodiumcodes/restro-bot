@@ -9,13 +9,25 @@ from pydantic import (
     field_validator,
 )
 from app.core.config import settings
+from app.core.dietary import DietaryPreference, normalize_dietary_preference
 from app.schemas.cart_schema import CartResponse
 
 
 class SelectedOptions(BaseModel):
     """Validated structured options selected by the user via UI chips."""
-    dietary: Literal["veg", "non-veg", "egg", "no-preference"] | None = None
+    dietary: DietaryPreference | None = None
     allergens: list[str] | None = Field(default=None, max_length=20)
+
+    @field_validator("dietary", mode="before")
+    @classmethod
+    def normalize_dietary(cls, value):
+        # Older clients send "non-veg" / "no-preference".
+        if value is None:
+            return None
+        normalized = normalize_dietary_preference(value)
+        if normalized is None:
+            raise ValueError("Unsupported dietary preference.")
+        return normalized
 
     @field_validator("allergens")
     @classmethod

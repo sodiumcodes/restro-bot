@@ -1,6 +1,7 @@
 from app.llm.nodes.dish_info_node import needs_data_answer
 from app.llm.state import AgentState
 
+
 def route_after_user_input(state: AgentState) -> str:
     """Route conversation after customer input analysis."""
     # Only a cart request may change the cart. "Add something cheaper" has to search first.
@@ -11,8 +12,8 @@ def route_after_user_input(state: AgentState) -> str:
     if needs_data_answer(state):
         return "dish_info"
 
-    # Never run retrieval when has_allergies has no specific allergens yet.
-    if state.get("allergy_status") == "has_allergies" and not (state.get("allergens") or []):
+    # Never search when the customer has allergies but has not said which.
+    if state.get("allergies_unnamed") and not state.get("allergens"):
         return "ask_allergens"
 
     # "Something cheaper" needs a new search however the message was classified.
@@ -21,17 +22,13 @@ def route_after_user_input(state: AgentState) -> str:
 
     intent = state.get("intent", "unclear")
 
-    # Greetings and general questions respond directly without menu retrieval.
-    if intent in (
-        "greeting",
-        "general_question",
-        "preference_only",
-    ):
+    # Greetings, general questions and preference updates need no menu retrieval.
+    if intent in ("greeting", "general_question", "preference_only"):
         return "respond"
 
     # Menu-related requests route directly to retrieval (never block recommendations).
     if intent in ("recommendation", "menu_question"):
         return "retrieve"
 
-    # Only truly unclear/ambiguous requests need clarification.
+    # Only truly unclear input needs clarification.
     return "clarify"

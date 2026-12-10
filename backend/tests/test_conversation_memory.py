@@ -37,8 +37,8 @@ class _Bot:
         self.reply_calls.append(messages)
         return ChatReply(reply="Here you go!")
 
-    def _retrieve(self, dietary, status, allergens, query, **kwargs):
-        self.searches.append({"query": query, "dietary": dietary, **kwargs})
+    def _retrieve(self, dietary_preference, allergens, query, cafe_id, **kwargs):
+        self.searches.append({"query": query, "dietary": dietary_preference, **kwargs})
         return [dict(i) for i in self.found]
 
     def ask(self, query, *extra_calls, **analysis):
@@ -131,12 +131,12 @@ def test_preferences_are_taken_from_the_latest_message_only():
     bot = _Bot()
     veg = {"intent": "preference_only", "dietary_preference": "veg"}
     bot.ask("I'm vegetarian", **veg)
-    anything = {"intent": "preference_only", "dietary_preference": "no-preference"}
+    anything = {"intent": "preference_only", "dietary_preference": "no_preference"}
     bot.ask("actually anything is fine", UserInputAnalysis(**anything), **anything)
     # The model repeats an old preference from history; checking the message alone rejects it.
     result = bot.ask("something to drink", UserInputAnalysis(intent="recommendation"),
-                     dietary_preference="veg", allergy_status="has_allergies", allergens=["nuts"])
-    assert result["dietary_preference"] == "no-preference" and not result["allergens"]
+                     dietary_preference="veg", allergens=["nuts"])
+    assert result["dietary_preference"] == "no_preference" and not result.get("allergens")
     check = bot.input_calls[-1]
     assert len(check) == 2 and check[-1].content == "something to drink"
 
@@ -144,6 +144,7 @@ def test_preferences_are_taken_from_the_latest_message_only():
 def test_a_new_allergy_in_a_later_message_is_kept():
     bot = _Bot()
     bot.ask("show me desserts")
-    found = {"intent": "preference_only", "allergy_status": "has_allergies", "allergens": ["nuts"]}
+    found = {"intent": "preference_only", "allergens": ["nuts"]}
     result = bot.ask("I'm allergic to nuts", UserInputAnalysis(**found), **found)
-    assert result["allergens"] == ["nuts"]
+    # Stored by canonical name.
+    assert result["allergens"] == ["tree nuts"]

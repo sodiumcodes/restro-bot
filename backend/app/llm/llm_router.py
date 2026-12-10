@@ -98,26 +98,6 @@ def load_model_configs() -> list[dict[str, str]]:
 # Model initialization
 # --------------------------------------------------
 
-def resolve_model_name(model_config: dict[str, str]) -> str:
-    """
-    Resolve model names from settings when YAML uses
-    environment-style placeholders.
-    """
-
-    model_name = model_config["model"].strip()
-
-    if model_name.startswith("${") and model_name.endswith("}"):
-        setting_name = model_name[2:-1]
-        model_name = getattr(settings, setting_name, None)
-
-        if not model_name:
-            raise ValueError(
-                f"Model setting '{setting_name}' is not configured."
-            )
-
-    return str(model_name)
-
-
 def create_llm(
     model_config: dict[str, str],
     temperature: float = 0.0,
@@ -127,7 +107,7 @@ def create_llm(
     """
 
     provider = model_config["provider"]
-    model_name = resolve_model_name(model_config)
+    model_name = model_config["model"].strip()
     api_key_name = model_config["api_key_env"]
 
     api_key = getattr(settings, api_key_name, None)
@@ -137,7 +117,7 @@ def create_llm(
             f"{api_key_name} is not configured."
         )
 
-    timeout_seconds = getattr(settings, "LLM_TIMEOUT_SECONDS", 15.0)
+    timeout_seconds = settings.LLM_TIMEOUT_SECONDS
 
     if provider == "groq":
 
@@ -278,6 +258,17 @@ class LLMRouter:
             structured_output_kwargs or {}
         )
 
+        # Clients are built once per model and reused across calls.
+        self._clients: dict[int, Any] = {}
+
+    def _client(self, index: int, model_config: dict[str, str]) -> Any:
+        if index not in self._clients:
+            llm = create_llm(model_config=model_config, temperature=self.temperature)
+            if self.structured_schema is not None:
+                llm = llm.with_structured_output(self.structured_schema, **self.structured_output_kwargs)
+            self._clients[index] = llm
+        return self._clients[index]
+
     # ----------------------------------------------
     # Structured output
     # ----------------------------------------------
@@ -323,25 +314,13 @@ class LLMRouter:
             provider = model_config["provider"]
 
             try:
-                model_name = resolve_model_name(model_config)
+                model_name = model_config["model"]
 
                 logger.info(
                     f"Trying LLM: {provider} / {model_name}"
                 )
 
-                # Initialize the configured model.
-                llm = create_llm(
-                    model_config=model_config,
-                    temperature=self.temperature,
-                )
-
-                # Apply structured output when a schema is provided.
-                if self.structured_schema is not None:
-
-                    llm = llm.with_structured_output(
-                        self.structured_schema,
-                        **self.structured_output_kwargs,
-                    )
+                llm = self._client(index, model_config)
 
                 # Execute the request.
                 result = llm.invoke(
@@ -418,7 +397,7 @@ class LLMRouter:
 # --------------------------------------------------
 
 def get_llm(
-    temperature: float = 0.0,
+    temperature: float = settings.LLM_TEMPERATURE,
 ) -> LLMRouter:
     """
     Create and return an LLM router.

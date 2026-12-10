@@ -8,6 +8,8 @@ import pytest
 from sqlalchemy import select
 
 from app.database.models import Cart, ChatSession, Order
+from app.errors.cart_error import StaleCartError
+from app.errors.session_error import SessionCompletedError
 from app.services import cart_service, order_service
 from tests.e2e.conftest import TestSession
 
@@ -97,7 +99,7 @@ def test_parallel_confirms_with_different_keys_place_one_order(monkeypatch, db_s
 
     assert len(orders) == 1
     assert orders[0].id in results
-    assert any(isinstance(r, order_service.OrderSessionClosedError) for r in results)
+    assert any(isinstance(r, SessionCompletedError) for r in results)
 
 
 def test_parallel_confirms_with_same_key_return_the_same_order(monkeypatch, db_session):
@@ -146,7 +148,7 @@ def _mutate_in_parallel(monkeypatch, db, lines, version, mutate):
 
 
 def _assert_one_winner(results, cart):
-    stale = [r for r in results if isinstance(r, cart_service.StaleCartVersionError)]
+    stale = [r for r in results if isinstance(r, StaleCartError)]
     winners = [r for r in results if not isinstance(r, Exception)]
     assert len(winners) == 1 and len(stale) == 1, results
     assert cart.version == winners[0].version

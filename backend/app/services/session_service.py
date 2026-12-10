@@ -4,8 +4,9 @@ Session service for Cafe Chatbot.
 Responsibilities:
     - Create new chat sessions.
     - Retrieve existing chat sessions.
-    - Validate session IDs.
-    - Update session activity timestamps.
+    - Validate session status and idle expiry.
+    - Save and load diet and allergy preferences.
+    - Close sessions.
 """
 import logging
 from datetime import datetime, timedelta, timezone
@@ -13,46 +14,29 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session as DBSession
 from app.core.config import settings
+from app.core.dietary import normalize_dietary_preference
 from app.database.models.cafe import Cafe
 from app.database.models.session import ChatSession
-
+from app.errors.session_error import (
+    InvalidCafeError,
+    SessionClosedError,
+    SessionCompletedError,
+    SessionExpiredError,
+    SessionNotFoundError,
+)
 
 logger = logging.getLogger(__name__)
 
 # Conversation state that must outlive the in-memory checkpointer.
 PREFERENCE_KEYS = (
     "dietary_preference",
-    "allergy_status",
     "allergens",
-    "allergens_confirmed",
     "dietary_asked",
     "allergens_asked",
 )
 
-class InvalidCafeError(Exception):
-    """Raised when a session is requested for an unknown cafe_id."""
-
-class SessionNotFoundError(Exception):
-    """Raised when the requested chat session does not exist."""
-
-class SessionExpiredError(Exception):
-    """Raised when the chat session has expired due to idle timeout."""
-
-class SessionCompletedError(Exception):
-    """Raised when the chat session is already completed with an order."""
-
-class SessionClosedError(Exception):
-    """Raised when the chat session is manually closed."""
-
 def create_chat_session(db: DBSession, cafe_id: str) -> ChatSession:
-    """
-    Create and persist a new customer chat session scoped to one cafe.
-    Args:
-        db: Active database session.
-        cafe_id: Identifier of the cafe the session belongs to.
-    Returns:
-        Newly created ChatSession object.
-    """
+    """Create and persist a new customer chat session scoped to one cafe."""
     normalized_cafe_id = cafe_id.strip()
     cafe = db.get(Cafe, normalized_cafe_id)
     if cafe is None:
@@ -63,77 +47,17 @@ def create_chat_session(db: DBSession, cafe_id: str) -> ChatSession:
         db.add(chat_session)
         db.commit()
         db.refresh(chat_session)
-        logger.info(
-            "Created chat session %s",
-            chat_session.id,
-        )
+        logger.info("Created chat session %s", chat_session.id)
         return chat_session
-
     except Exception:
         db.rollback()
         logger.exception("Failed to create chat session")
         raise
 
 
-def get_chat_session(
-    db: DBSession,
-    session_id: UUID,
-) -> ChatSession | None:
-    """
-    Retrieve a chat session using its UUID.
-    Args:
-        db: Active database session.
-        session_id: Unique session identifier.
-    Returns:
-        ChatSession if found, otherwise None.
-    """
-
-    statement = select(ChatSession).where(
-        ChatSession.id == session_id
-    )
-
-    res = db.execute(statement)
-    if hasattr(res, "scalar_one_or_none"):
-        return res.scalar_one_or_none()
-    return None
-
-
-def update_session_activity(
-    db: DBSession,
-    session_id: UUID,
-) -> ChatSession:
-    """
-    Update the last_active timestamp of a chat session.
-    Uses timezone-aware UTC timestamps for consistency.
-    """
-
-    chat_session = get_chat_session(
-        db=db,
-        session_id=session_id,
-    )
-
-    if chat_session is None:
-        raise SessionNotFoundError(
-            f"Chat session '{session_id}' does not exist."
-        )
-
-    try:
-        chat_session.last_active = datetime.now(timezone.utc)
-
-        db.commit()
-        db.refresh(chat_session)
-
-        return chat_session
-
-    except Exception:
-        db.rollback()
-
-        logger.exception(
-            "Failed to update activity for session %s",
-            session_id,
-        )
-
-        raise
+def get_chat_session(db: DBSession, session_id: UUID) -> ChatSession | None:
+    """Retrieve a chat session by UUID, or None if it does not exist."""
+    return db.execute(select(ChatSession).where(ChatSession.id == session_id)).scalar_one_or_none()
 
 
 def validate_session_active(
@@ -192,8 +116,18 @@ def pick_preferences(state: dict) -> dict:
 
 def load_preferences(chat_session: ChatSession) -> dict:
     """Saved preferences of a session, or an empty dict if none were saved."""
-    saved = getattr(chat_session, "preferences", None)
-    return pick_preferences(saved) if isinstance(saved, dict) else {}
+    saved = chat_session.preferences
+    if not isinstance(saved, dict):
+        return {}
+    preferences = pick_preferences(saved)
+    # Rows saved before the diet values were unified may say "non-veg" or "no-preference".
+    if "dietary_preference" in preferences:
+        diet = normalize_dietary_preference(preferences["dietary_preference"])
+        if diet is None:
+            del preferences["dietary_preference"]
+        else:
+            preferences["dietary_preference"] = diet
+    return preferences
 
 
 def save_preferences(db: DBSession, session_id: UUID, state: dict) -> None:
@@ -213,21 +147,14 @@ def save_preferences(db: DBSession, session_id: UUID, state: dict) -> None:
         raise
 
 
-def close_chat_session(
-    db: DBSession,
-    session_id: UUID,
-) -> ChatSession:
-    """
-    Idempotently close a session and clear active_order_id.
-    Does not delete orders or cart history.
-    """
+def close_chat_session(db: DBSession, session_id: UUID) -> ChatSession:
+    """Idempotently close a session. Does not delete orders or cart history."""
     chat_session = get_chat_session(db=db, session_id=session_id)
     if chat_session is None:
         raise SessionNotFoundError(f"Chat session '{session_id}' does not exist.")
 
     if chat_session.status != "completed":
         chat_session.status = "closed"
-    chat_session.active_order_id = None
 
     try:
         db.commit()

@@ -1,5 +1,6 @@
 """Input and output guardrails protecting the chatbot from abuse and hallucination."""
 import re
+from dataclasses import dataclass
 from app.core.config import settings
 
 INJECTION_PATTERNS = [
@@ -53,22 +54,30 @@ FIXED_REFUSAL = "I can only help with exploring the menu and taking orders. What
 OFF_TOPIC_RESPONSE = "I can only assist with food and drinks from our cafe menu. Would you like to see what we have?"
 SAFE_FALLBACK_REPLY = "Here are our available dishes. Please let me know what you'd like to order, or ask our staff for details."
 
-def validate_input(message: str) -> tuple[bool, str | None]:
-    """Validate customer input before passing it to the graph. Returns (is_valid, error_or_refusal)."""
+@dataclass(frozen=True)
+class InputCheck:
+    """Result of the input guardrail. A refusal is a friendly bot reply; otherwise a blocked message is a 400."""
+    allowed: bool
+    message: str | None = None
+    is_refusal: bool = False
+
+
+def validate_input(message: str) -> InputCheck:
+    """Validate customer input before passing it to the graph."""
     if not message or not message.strip():
-        return False, "Message cannot be empty."
+        return InputCheck(False, "Message cannot be empty.")
     if len(message) > settings.MAX_MESSAGE_LENGTH:
-        return False, f"Message exceeds maximum allowed length of {settings.MAX_MESSAGE_LENGTH} characters."
+        return InputCheck(False, f"Message exceeds maximum allowed length of {settings.MAX_MESSAGE_LENGTH} characters.")
 
     cleaned = message.lower().strip()
     for pattern in INJECTION_PATTERNS:
         if re.search(pattern, cleaned):
-            return False, FIXED_REFUSAL
+            return InputCheck(False, FIXED_REFUSAL, is_refusal=True)
 
     for pattern in OFF_TOPIC_PATTERNS:
         if re.search(pattern, cleaned):
-            return False, OFF_TOPIC_RESPONSE
-    return True, None
+            return InputCheck(False, OFF_TOPIC_RESPONSE, is_refusal=True)
+    return InputCheck(True)
 
 def _name_pattern(name: str) -> str:
     # Also matches a simple plural, so "Brownies" counts as "Brownie".

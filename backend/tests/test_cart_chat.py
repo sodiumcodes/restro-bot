@@ -9,6 +9,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from app.core.config import settings
+from app.errors.cart_error import StaleCartError
 from app.llm.graph import build_graph
 from app.llm.models import CartAction, ChatReply, UserInputAnalysis
 from app.llm.nodes import cart_node
@@ -38,12 +39,15 @@ class _Cart:
         return CartResponse(session_id=sid, version=self.version, lines=lines, unavailable_lines=self.gone,
                             total=sum((l.line_total for l in lines), Decimal("0")))
 
+    def cart_snapshot(self, db, sid, cafe_id=None):
+        return self.get_cart(db, sid)
+
     def _check(self, sid, expected):
         if self.stale:
             self.stale -= 1
             self.version += 1
         if expected != self.version:
-            raise cart_node.cart_service.StaleCartVersionError(self.get_cart(None, sid))
+            raise StaleCartError(self.get_cart(None, sid))
         self.version += 1
 
     def add_item(self, db, sid, item_id, quantity, special_request, expected_version):
@@ -91,7 +95,7 @@ class _Bot:
 @pytest.fixture
 def cart(monkeypatch):
     fake = _Cart()
-    for name in ("get_cart", "add_item", "update_item"):
+    for name in ("get_cart", "cart_snapshot", "add_item", "update_item"):
         monkeypatch.setattr(cart_node.cart_service, name, getattr(fake, name))
     return fake
 
@@ -184,13 +188,13 @@ def test_a_stale_version_is_retried_once(bot, cart):
 
 
 def test_unnamed_allergies_are_asked_about_before_adding(bot, cart):
-    reply = bot.ask(add("masala dosa"), allergy_status="has_allergies")
+    reply = bot.ask(add("masala dosa"), allergies_unnamed=True)
     assert "which allergens" in reply and not cart.lines
 
 
 def test_a_dish_matching_a_declared_allergy_is_added(bot, cart):
-    # The chat endpoint appends the cart's allergy warning.
-    bot.ask(add("walnut brownie"), allergy_status="has_allergies", allergens=["nuts"])
+    # The follow-up step appends the cart's allergy warning.
+    bot.ask(add("walnut brownie"), allergens=["nuts"])
     assert list(cart.lines) == [1]
 
 

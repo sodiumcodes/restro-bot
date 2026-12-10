@@ -5,10 +5,11 @@ Placing an order is not possible here: only the Confirm button does that.
 from typing import Any, Callable
 from uuid import UUID
 
-from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 
 from app.core.config import settings
+from app.errors.cart_error import CartValidationError, StaleCartError
+from app.errors.menu_error import MenuItemNotFoundError
 from app.llm.nodes.dish_info_node import (
     MAX_DISHES,
     answer_from_data,
@@ -41,9 +42,9 @@ def _apply(db, session_id: UUID, change: Callable[[CartResponse], str]) -> str:
     for _ in range(2):
         try:
             return change(cart_service.get_cart(db, session_id))
-        except cart_service.StaleCartVersionError:
+        except StaleCartError:
             continue
-        except cart_service.MenuItemError:
+        except (CartValidationError, MenuItemNotFoundError):
             return "I couldn't make that change. Please check your cart and try again."
     return "Your cart changed while I was updating it. Please check it and ask me again."
 
@@ -174,12 +175,13 @@ def _review(db, session_id: UUID) -> str:
 def handle_cart(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     actions = state.get("cart_actions") or []
     parts: list[str] = []
+    updates: dict[str, Any] = {}
     if actions:
         configurable = config["configurable"]
         # The database session travels in the config so it is never saved in state.
         db, session_id = configurable["db"], UUID(configurable["thread_id"])
         menu = state.get("cafe_menu") or []
-        unnamed_allergy = state.get("allergy_status") == "has_allergies" and not state.get("allergens")
+        unnamed_allergy = state.get("allergies_unnamed") and not state.get("allergens")
         for action in actions:
             if action["action"] == "review":
                 parts.append(_review(db, session_id))
@@ -189,11 +191,13 @@ def handle_cart(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
                 parts.append(ASK_ALLERGENS)
             else:
                 parts.append(_add(db, session_id, action, menu))
+        # The follow-up step checks the updated cart for allergens.
+        cart = cart_service.cart_snapshot(db, session_id, cafe_id=state.get("cafe_id"))
+        updates["cart_lines"] = [{"name": line.name, "allergens": line.allergens} for line in cart.lines]
     else:
         parts.append(ASK_WHICH_CHANGE)
 
     # A question asked in the same message is answered too.
     if needs_data_answer(state):
         parts.append(answer_from_data(state)["response"])
-    response = " ".join(dict.fromkeys(parts))
-    return {"response": response, "messages": [AIMessage(content=response)]}
+    return {**updates, "response": " ".join(dict.fromkeys(parts))}

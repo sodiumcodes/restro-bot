@@ -1,5 +1,7 @@
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator
+from app.core.dietary import DietaryPreference
+from app.llm.state import Intent
 
 CafeTopic = Literal[
     "opening_hours",
@@ -46,23 +48,19 @@ class CartAction(_NullTolerant):
 class UserInputAnalysis(_NullTolerant):
     """Structured interpretation of the customer's latest message."""
 
-    intent: Literal[
-        "greeting",
-        "recommendation",
-        "menu_question",
-        "general_question",
-        "preference_only",
-        "cart_action",
-        "unclear",
-    ]
-    dietary_preference: (
-        Literal["veg", "non-veg", "egg", "no-preference"] | None
-    ) = None
-
-    allergy_status: (
-        Literal["has_allergies", "none", "unknown"] | None
-    ) = None
-    allergens: list[str] | None = Field(default=None)
+    intent: Intent
+    dietary_preference: DietaryPreference | None = Field(
+        default=None,
+        description="Only if the customer stated one in this message; otherwise null.",
+    )
+    allergens: list[str] | None = Field(
+        default=None,
+        description="null if allergies were not mentioned; [] if the customer says they have none.",
+    )
+    allergies_unnamed: bool | None = Field(
+        default=False,
+        description="True when the customer says they have allergies but not which ones.",
+    )
 
     # Questions about particular dishes, answered from menu data.
     asks_price: bool | None = False

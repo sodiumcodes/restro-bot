@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from app.database.models.chat import ChatMessage
 from app.llm.models import ChatReply
+from app.schemas.cart_schema import CartResponse
 from app.services.chat_service import (
     save_chat_message,
     get_chat_history,
@@ -168,8 +169,7 @@ async def test_has_allergies_without_specifics_asks_followup_and_skips_retrieval
         def invoke(self, messages):
             return UserInputAnalysis(
                 intent="recommendation",
-                allergy_status="has_allergies",
-                allergens=[],
+                allergies_unnamed=True,
             )
 
     class FakeLLM:
@@ -241,7 +241,6 @@ async def test_removing_allergy_chip_does_not_readd_via_llm(monkeypatch):
             # Simulate LLM misinterpreting "Remove allergy for milk" as having a milk allergy.
             return UserInputAnalysis(
                 intent="preference_only",
-                allergy_status="has_allergies",
                 allergens=["milk"],
             )
 
@@ -256,7 +255,7 @@ async def test_removing_allergy_chip_does_not_readd_via_llm(monkeypatch):
 
     graph = build_graph(FakeLLM(), lambda *a, **kw: [])
     session_id = uuid4()
-    fake_session = SimpleNamespace(session_id=session_id, cafe_id="CAFE001")
+    fake_session = SimpleNamespace(session_id=session_id, cafe_id="CAFE001", preferences=None)
 
     fake_request = MagicMock()
     fake_request.app.state.graph = graph
@@ -265,12 +264,11 @@ async def test_removing_allergy_chip_does_not_readd_via_llm(monkeypatch):
     monkeypatch.setattr(chat_endpoint.chat_ip_limiter, "check", lambda *a, **kw: None)
     monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
     monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: None)
-    monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
     monkeypatch.setattr(chat_endpoint, "get_cafe_menu_summary", lambda db, cafe_id: [])
-    monkeypatch.setattr(chat_endpoint.cart_service, "get_cart", lambda db, sid: None)
+    monkeypatch.setattr(chat_endpoint.cart_service, "cart_snapshot", lambda db, sid, cafe_id=None: CartResponse(session_id=sid, version=1))
 
     fake_db = MagicMock()
-    fake_db.get.return_value = SimpleNamespace(name="Test Cafe", tagline="Cafe", cuisine="Global")
+    fake_db.get.return_value = SimpleNamespace(name="Test Cafe", tagline="Cafe", cuisine="Global", info=None)
 
     await chat_endpoint.chat(
         payload=ChatRequest(
@@ -283,8 +281,8 @@ async def test_removing_allergy_chip_does_not_readd_via_llm(monkeypatch):
     )
 
     state = await graph.aget_state({"configurable": {"thread_id": str(session_id)}})
-    assert state.values["allergy_status"] == "none"
     assert state.values["allergens"] == []
+    assert state.values["allergens_asked"] is True
 
 
 @pytest.mark.asyncio
@@ -335,7 +333,7 @@ async def test_two_turn_recommendation_then_greeting_clears_suggestions_and_opti
 
     graph = build_graph(FakeLLM(), fake_retrieval)
     session_id = uuid4()
-    fake_session = SimpleNamespace(session_id=session_id, cafe_id="CAFE001")
+    fake_session = SimpleNamespace(session_id=session_id, cafe_id="CAFE001", preferences=None)
 
     fake_request = MagicMock()
     fake_request.app.state.graph = graph
@@ -344,12 +342,11 @@ async def test_two_turn_recommendation_then_greeting_clears_suggestions_and_opti
     monkeypatch.setattr(chat_endpoint.chat_ip_limiter, "check", lambda *a, **kw: None)
     monkeypatch.setattr(chat_endpoint, "validate_session_active", lambda db, session_id, slide_activity: fake_session)
     monkeypatch.setattr(chat_endpoint, "save_chat_message", lambda **kw: None)
-    monkeypatch.setattr(chat_endpoint, "update_session_activity", lambda **kw: None)
     monkeypatch.setattr(chat_endpoint, "get_cafe_menu_summary", lambda db, cafe_id: [])
-    monkeypatch.setattr(chat_endpoint.cart_service, "get_cart", lambda db, sid: None)
+    monkeypatch.setattr(chat_endpoint.cart_service, "cart_snapshot", lambda db, sid, cafe_id=None: CartResponse(session_id=sid, version=1))
 
     fake_db = MagicMock()
-    fake_db.get.return_value = SimpleNamespace(name="Test Cafe", tagline="Cafe", cuisine="Global")
+    fake_db.get.return_value = SimpleNamespace(name="Test Cafe", tagline="Cafe", cuisine="Global", info=None)
 
     # Turn 1: recommendation returns suggestions and dietary JIT options.
     res1 = await chat_endpoint.chat(
