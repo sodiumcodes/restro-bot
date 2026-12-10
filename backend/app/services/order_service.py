@@ -1,10 +1,12 @@
-"""Order service managing checkout, DB price revalidation, and idempotency."""
+"""Order service managing checkout, DB price revalidation, cancellation, and idempotency."""
 import hashlib, json, secrets
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from app.database.models import Cart, ChatSession, MenuItem, Order, OrderIdempotency, OrderItem
+from app.core.config import settings
+from app.database.models import Cafe, Cart, ChatSession, MenuItem, Order, OrderIdempotency, OrderItem
 from app.schemas.order_schema import OrderItemResponse, OrderResponse
 from app.services import cart_service, session_service
 
@@ -12,8 +14,9 @@ class OrderError(Exception): """Base order error."""
 class OrderSessionNotFoundError(OrderError): """Session not found."""
 class OrderSessionClosedError(OrderError): """Order already placed for session."""
 class OrderSessionExpiredError(OrderError): """Session expired due to inactivity."""
-class OrderForbiddenError(OrderError): """Order access forbidden."""
 class OrderNotFoundError(OrderError): """Order not found."""
+class OrderForbiddenError(OrderError): """Invalid or missing order access token."""
+class OrderCancelError(OrderError): """Order cannot be cancelled."""
 class EmptyCartError(OrderError): """Cart is empty."""
 class ItemUnavailableError(OrderError): """Item unavailable at placement."""
 class IdempotencyConflictError(OrderError): """Key reused with different payload."""
@@ -24,11 +27,19 @@ class StaleCartError(OrderError):
         super().__init__("Stale cart version.")
 
 
+def _get_db_now(db: Session) -> datetime:
+    """Fetch current UTC timestamp from PostgreSQL (with UTC fallback for mocked DBs)."""
+    val = db.scalar(select(func.now()))
+    if isinstance(val, datetime):
+        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc)
+
+
 def _hash_request(data: dict) -> str:
     # Produce consistent SHA256 digest of normalized request fields
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
 
-def _format_order(order: Order) -> OrderResponse:
+def _format_order(order: Order, server_time: datetime | None = None) -> OrderResponse:
     # Snapshot past items and line amounts accurately
     items = [OrderItemResponse(
         menu_item_id=i.menu_item_id, 
@@ -39,7 +50,21 @@ def _format_order(order: Order) -> OrderResponse:
         special_request=i.special_request
 
     ) for i in order.items]
-    
+
+    created_at = order.created_at
+    if isinstance(created_at, datetime) and created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+
+    cancelled_at = getattr(order, "cancelled_at", None)
+    if isinstance(cancelled_at, datetime) and cancelled_at.tzinfo is None:
+        cancelled_at = cancelled_at.replace(tzinfo=timezone.utc)
+
+    cancel_deadline = (
+        created_at + timedelta(seconds=settings.ORDER_CANCEL_WINDOW_SECONDS)
+        if isinstance(created_at, datetime)
+        else None
+    )
+
     return OrderResponse(
         order_id=order.id, 
         status=order.status, 
@@ -48,7 +73,11 @@ def _format_order(order: Order) -> OrderResponse:
         contact=order.contact, 
         total=order.total_amount, 
         items=items,
-        access_token=order.access_token,
+        access_token=getattr(order, "access_token", None) or None,
+        created_at=created_at if isinstance(created_at, datetime) else None,
+        cancelled_at=cancelled_at if isinstance(cancelled_at, datetime) else None,
+        cancel_deadline=cancel_deadline,
+        server_time=server_time or datetime.now(timezone.utc),
     )
 
 
@@ -108,7 +137,7 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
 
     for l in lines_data:
         m = menu_items.get(l["item_id"])
-        if not m or m.deleted_at or not m.is_available:
+        if not m or m.deleted_at or not m.is_available or m.cafe_id != chat_session.cafe_id:
             name = m.name if m else f"Item {l['item_id']}"
             raise ItemUnavailableError(f"Menu item '{name}' is no longer available.")
         unit_price = Decimal(str(m.price))
@@ -124,9 +153,12 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
         ))
 
     # 6. Atomically persist order, items, idempotency key, complete session, and clear cart
+    cafe = db.get(Cafe, chat_session.cafe_id) if getattr(chat_session, "cafe_id", None) else None
     access_token = secrets.token_urlsafe(32)
     order = Order(
-        session_id=session_id, 
+        session_id=session_id,
+        cafe_id=getattr(chat_session, "cafe_id", None),
+        cafe_name=cafe.name if cafe else None,
         order_type=order_type, 
         table_number=table_number,
         contact=contact, 
@@ -150,16 +182,48 @@ def create_order(db: Session, session_id: UUID, order_type: str, cart_version: i
 
     db.commit()
     db.refresh(order)
-    return _format_order(order)
+    return _format_order(order, server_time=_get_db_now(db))
+
+
+def _verify_order_access(order: Order | None, order_id: int, access_token: str) -> Order:
+    if not order:
+        raise OrderNotFoundError(f"Order #{order_id} not found.")
+    if not access_token or not order.access_token or not secrets.compare_digest(order.access_token, access_token):
+        raise OrderForbiddenError("Invalid or missing order access token.")
+    return order
 
 
 def get_order_for_customer(db: Session, order_id: int, access_token: str) -> OrderResponse:
-    """Retrieve an order for customer verification matching unguessable access_token."""
-    order = db.get(Order, order_id)
-    if not order:
-        raise OrderNotFoundError(f"Order #{order_id} not found.")
+    """Retrieve a single order for the customer using its per-order access token."""
+    order = _verify_order_access(db.get(Order, order_id), order_id, access_token)
+    return _format_order(order, server_time=_get_db_now(db))
 
-    if not access_token or not secrets.compare_digest(order.access_token, access_token):
-        raise OrderForbiddenError("Invalid or missing order access token.")
 
-    return _format_order(order)
+def cancel_order(db: Session, order_id: int, access_token: str) -> OrderResponse:
+    """Cancel an order within ORDER_CANCEL_WINDOW_SECONDS if still in 'placed' status."""
+    stmt = select(Order).where(Order.id == order_id).with_for_update()
+    scalar_order = db.scalar(stmt)
+    order = scalar_order if isinstance(scalar_order, Order) else db.get(Order, order_id)
+    order = _verify_order_access(order, order_id, access_token)
+
+    db_now = _get_db_now(db)
+
+    # Idempotent: already cancelled returns current order without error
+    if order.status == "cancelled":
+        return _format_order(order, server_time=db_now)
+
+    if order.status != "placed":
+        raise OrderCancelError("Order is already being prepared and can no longer be cancelled.")
+
+    created_at = order.created_at
+    if isinstance(created_at, datetime):
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        if (db_now - created_at) > timedelta(seconds=settings.ORDER_CANCEL_WINDOW_SECONDS):
+            raise OrderCancelError("Cancellation window has expired.")
+
+    order.status = "cancelled"
+    order.cancelled_at = db_now
+    db.commit()
+    db.refresh(order)
+    return _format_order(order, server_time=db_now)

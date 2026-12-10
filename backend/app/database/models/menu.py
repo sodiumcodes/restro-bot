@@ -39,21 +39,14 @@ class MenuItem(Base):
             name="ck_menu_items_price_nonnegative"
         ),
         CheckConstraint(
-            "veg_type IN ('veg', 'non-veg', 'vegan', 'egg')",
-            name="ck_menu_items_veg_type",
-        ),
-        CheckConstraint(
-            "spice_level IN ('none', 'mild', 'medium', 'hot')",
-            name="ck_menu_items_spice_level",
-        ),
-        CheckConstraint(
-            "prep_time_minutes >= 0",
-            name="ck_menu_items_prep_time",
+            "diet_label IN ('veg', 'non_veg', 'egg', 'unclear')",
+            name="ck_menu_items_diet_label",
         ),
 
-        # Unique name only among non-deleted menu items.
+        # Scope uniqueness per cafe so identical dish names in different cafes never collide.
         Index(
-            "uq_menu_items_active_name",
+            "uq_menu_items_cafe_active_name",
+            "cafe_id",
             "name",
             unique=True,
             postgresql_where=text("deleted_at IS NULL"),
@@ -64,6 +57,11 @@ class MenuItem(Base):
         Integer,
         primary_key=True,
         autoincrement=True,
+    )
+
+    cafe_id: Mapped[str] = mapped_column(
+        ForeignKey("cafes.cafe_id", ondelete="CASCADE"),
+        nullable=False,
     )
 
     name: Mapped[str] = mapped_column(
@@ -86,23 +84,21 @@ class MenuItem(Base):
         nullable=True,
     )
 
-    veg_type: Mapped[str | None] = mapped_column(
+    image_url: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
     )
 
-    spice_level: Mapped[str | None] = mapped_column(
+    # Internal diet classification inferred from description during ingestion.
+    diet_label: Mapped[str] = mapped_column(
         Text,
-        nullable=True,
+        default="unclear",
+        server_default=text("'unclear'"),
+        nullable=False,
     )
 
-    prep_time_minutes: Mapped[int | None] = mapped_column(
-        Integer,
-        nullable=True,
-    )
-
-    ingredients: Mapped[list[str] | None] = mapped_column(
-        ARRAY(Text),
+    diet_reason: Mapped[str | None] = mapped_column(
+        Text,
         nullable=True,
     )
 

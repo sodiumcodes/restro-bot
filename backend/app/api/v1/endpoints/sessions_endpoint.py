@@ -15,13 +15,14 @@ from app.core.rate_limit import session_limiter
 from app.database.connection import get_db
 from app.database.models.order import Order
 from app.schemas.chat_schema import ChatHistoryResponse, ChatMessageResponse
-from app.schemas.session_schema import SessionCreateResponse, SessionStatusResponse
+from app.schemas.session_schema import SessionCreateRequest, SessionCreateResponse, SessionStatusResponse
 from app.services.chat_service import get_chat_history
 from app.services.session_service import (
     create_chat_session,
     get_chat_session,
     close_chat_session,
     validate_session_active,
+    InvalidCafeError,
     SessionNotFoundError,
     SessionExpiredError,
     SessionCompletedError,
@@ -36,15 +37,20 @@ from app.services.session_service import (
 )
 def create_session(
     request: Request,
+    payload: SessionCreateRequest,
     db: Session = Depends(get_db),
 ) -> SessionCreateResponse:
-    """Create a new customer chat session."""
+    """Create a new customer chat session scoped to a valid cafe."""
     session_limiter.check(request)
 
-    chat_session = create_chat_session(db)
+    try:
+        chat_session = create_chat_session(db, cafe_id=payload.cafe_id)
+    except InvalidCafeError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
     return SessionCreateResponse(
         session_id=chat_session.id,
+        cafe_id=chat_session.cafe_id,
     )
 
 
@@ -62,6 +68,7 @@ def get_session(
         chat_session = validate_session_active(db=db, session_id=session_id, slide_activity=False)
         return SessionStatusResponse(
             session_id=chat_session.id,
+            cafe_id=chat_session.cafe_id,
             status=chat_session.status,
         )
     except SessionNotFoundError:

@@ -2,17 +2,22 @@
 
 FastAPI auto-generates interactive docs at `/docs`; this file records the intended contract. Base path: `/api/v1`. JSON everywhere.
 
-**Auth:** customer endpoints use an anonymous `session_id`. Staff endpoints require header `X-Staff-Key: <STAFF_API_KEY>`.
+**Auth:** customer endpoints use an anonymous `session_id` scoped to one cafe. Staff endpoints require a cafe-scoped JWT via `Authorization: Bearer <token>` obtained from `POST /api/v1/staff/login`.
 
 ## Customer endpoints
 
+### `GET /api/v1/cafes`
+List all configured cafes for the frontend picker / QR landing.
+Response `200`: `[{ "id": "CAFE001", "name": "Juniper & Grain Cafe", "tagline": "...", "cuisine": "..." }]`
+
 ### `POST /api/v1/sessions`
-Create an anonymous session.
-Response `201`: `{ "session_id": "uuid" }`
+Create an anonymous session scoped to a valid `cafe_id`.
+Request: `{ "cafe_id": "CAFE002" }`
+Response `201`: `{ "session_id": "uuid", "cafe_id": "CAFE002" }`
 
 ### `GET /api/v1/sessions/{session_id}`
 Retrieve session status.
-Response `200`: `{ "session_id": "uuid", "status": "active" }` (or `"closed"` if already ordered)
+Response `200`: `{ "session_id": "uuid", "cafe_id": "CAFE002", "status": "active" }` (or `"closed"` / `"completed"` / `"expired"`)
 
 ### `GET /api/v1/sessions/{session_id}/messages`
 Retrieve chronological conversation history for a session.
@@ -39,7 +44,7 @@ Response `200`:
   "session_id": "uuid",
   "response": "Here are a few options...",
   "suggestions": [
-    { "item_id": 12, "name": "Paneer Tikka", "price": 220.00, "veg_type": "veg", "description": "Grilled spiced cottage cheese" }
+    { "item_id": 12, "name": "Paneer Tikka", "price": 220.00, "diet_label": "veg", "image_url": "https://...", "description": "Grilled spiced cottage cheese" }
   ],
   "cart": { "session_id": "uuid", "version": 1, "lines": [], "total": 0.00 }
 }
@@ -121,7 +126,10 @@ Response `201`:
 ```
 Errors: `409` an item is no longer available (body lists affected items), idempotency key reused with a different request, or a cart changed since the client last loaded it; `422` validation (missing table or contact, empty cart), `404` unknown session.
 
-## Staff endpoints (require `X-Staff-Key`)
+## Staff endpoints (JWT Bearer scoped to the staff user's cafe)
+
+### `POST /api/v1/staff/login`
+Authenticate staff credentials (`{ "username": "...", "password": "..." }`) and return `{ "access_token": "...", "token_type": "bearer", "cafe_id": "CAFE001", "username": "..." }`.
 
 ### `GET /api/v1/staff/orders?status=placed`
 List orders (newest first), with items, special requests, order type, table or contact.

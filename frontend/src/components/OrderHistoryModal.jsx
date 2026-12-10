@@ -2,8 +2,15 @@
 
 import { useState } from "react";
 import { getCustomerOrder } from "../lib/api";
+import CancelOrderButton from "./CancelOrderButton";
 
-export default function OrderHistoryModal({ isOpen, onClose, orders = [] }) {
+export default function OrderHistoryModal({
+  isOpen,
+  onClose,
+  orders = [],
+  onCancelOrder,
+  isCancelling = false,
+}) {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [loadingOrder, setLoadingOrder] = useState(false);
   const [fetchError, setFetchError] = useState(null);
@@ -15,11 +22,22 @@ export default function OrderHistoryModal({ isOpen, onClose, orders = [] }) {
     setFetchError(null);
     try {
       const fullOrder = await getCustomerOrder(orderSummary.order_id, orderSummary.access_token);
-      setSelectedOrder(fullOrder);
+      setSelectedOrder({
+        ...fullOrder,
+        cafe_name: fullOrder.cafe_name || orderSummary.cafe_name,
+        access_token: orderSummary.access_token,
+      });
     } catch (err) {
-      setFetchError(err.message || "Failed to load order details.");
+      setFetchError("Unable to load order details right now. Please try again.");
     } finally {
       setLoadingOrder(false);
+    }
+  };
+
+  const handleCancelFromModal = async (order) => {
+    const updated = await onCancelOrder(order);
+    if (updated) {
+      setSelectedOrder({ ...updated, access_token: order.access_token });
     }
   };
 
@@ -29,7 +47,7 @@ export default function OrderHistoryModal({ isOpen, onClose, orders = [] }) {
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200">
           <h3 className="text-sm font-bold text-gray-900">
-            {selectedOrder ? `Order #${selectedOrder.order_id}` : "My Previous Orders"}
+            {selectedOrder ? `Order #${selectedOrder.order_id}` : "My Orders"}
           </h3>
           <button
             type="button"
@@ -66,12 +84,24 @@ export default function OrderHistoryModal({ isOpen, onClose, orders = [] }) {
             <div className="space-y-3">
               <div className="flex justify-between items-center bg-gray-50 p-2.5 rounded-lg border border-gray-200">
                 <div>
+                  {selectedOrder.cafe_name && (
+                    <p className="text-[11px] font-bold text-indigo-700 mb-0.5">{selectedOrder.cafe_name}</p>
+                  )}
                   <span className="font-semibold text-gray-800">
                     {selectedOrder.order_type === "dine_in"
                       ? `Dine-In (Table ${selectedOrder.table_number || "N/A"})`
                       : `Takeaway (${selectedOrder.contact || "N/A"})`}
                   </span>
-                  <p className="text-[10px] text-gray-500">Status: <span className="font-medium capitalize text-indigo-600">{selectedOrder.status}</span></p>
+                  <p className="text-[10px] text-gray-500 mt-0.5">
+                    Status:{" "}
+                    <span
+                      className={`font-semibold capitalize ${
+                        selectedOrder.status === "cancelled" ? "text-red-600" : "text-indigo-600"
+                      }`}
+                    >
+                      {selectedOrder.status === "cancelled" ? "Cancelled" : selectedOrder.status}
+                    </span>
+                  </p>
                 </div>
                 <span className="font-bold text-sm text-gray-900">₹{Number(selectedOrder.total).toFixed(2)}</span>
               </div>
@@ -90,6 +120,15 @@ export default function OrderHistoryModal({ isOpen, onClose, orders = [] }) {
                   </div>
                 ))}
               </div>
+              {selectedOrder.status === "placed" && (
+                <div className="pt-1">
+                  <CancelOrderButton
+                    order={selectedOrder}
+                    onConfirmCancel={handleCancelFromModal}
+                    isCancelling={isCancelling}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -108,8 +147,18 @@ export default function OrderHistoryModal({ isOpen, onClose, orders = [] }) {
                   className="p-3 border border-gray-200 rounded-lg hover:border-indigo-400 hover:bg-indigo-50/30 cursor-pointer transition-colors flex justify-between items-center"
                 >
                   <div>
-                    <div className="font-bold text-gray-800">Order #{ord.order_id}</div>
-                    <div className="text-[10px] text-gray-500">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-gray-800">Order #{ord.order_id}</span>
+                      {ord.cafe_name && (
+                        <span className="text-[11px] font-medium text-indigo-700">{ord.cafe_name}</span>
+                      )}
+                      {ord.status === "cancelled" && (
+                        <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-semibold">
+                          Cancelled
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-gray-500 mt-0.5">
                       {ord.order_type === "dine_in" ? "Dine-In" : "Takeaway"} •{" "}
                       {new Date(ord.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                     </div>

@@ -26,6 +26,12 @@ class AgentState(TypedDict, total=False):
     # Conversation history
     messages: Annotated[list, add_messages]
 
+    # Cafe context for multi-cafe scoping and prompt personalization
+    cafe_id: str
+    cafe_name: str
+    cafe_tagline: str | None
+    cafe_cuisine: str | None
+
     # Latest user input
     user_query: str
 

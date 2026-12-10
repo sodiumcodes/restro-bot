@@ -35,7 +35,7 @@ class Order(Base):
             name="ck_orders_order_type",
         ),
         CheckConstraint(
-            "status IN ('placed', 'preparing', 'ready', 'completed')",
+            "status IN ('placed', 'preparing', 'ready', 'completed', 'cancelled')",
             name="ck_orders_status",
         ),
         CheckConstraint(
@@ -64,6 +64,11 @@ class Order(Base):
             "session_id",
             "created_at",
         ),
+        Index(
+            "ix_orders_cafe_created",
+            "cafe_id",
+            "created_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -75,6 +80,24 @@ class Order(Base):
     session_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("sessions.id", ondelete="SET NULL"),
         nullable=True,
+    )
+
+    # Preserve cafe association and name snapshot even if cafe metadata changes later.
+    cafe_id: Mapped[str | None] = mapped_column(
+        ForeignKey("cafes.cafe_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    cafe_name: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    access_token: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="",
+        server_default=text("''"),
     )
 
     access_token: Mapped[str] = mapped_column(
@@ -115,6 +138,11 @@ class Order(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
+    )
+
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     session: Mapped["ChatSession"] = relationship(

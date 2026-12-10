@@ -12,6 +12,7 @@ from app.database.models import MenuItem
 def create_menu_item(
     db: Session,
     *,
+    cafe_id: str = "CAFE001",
     name: str,
     description: str,
     price: Decimal,
@@ -21,6 +22,7 @@ def create_menu_item(
     """Create and persist a menu item."""
 
     item = MenuItem(
+        cafe_id=cafe_id,
         name=name,
         description=description,
         price=price,
@@ -82,10 +84,9 @@ def update_menu_item(
         "description",
         "price",
         "category",
-        "veg_type",
-        "spice_level",
-        "prep_time_minutes",
-        "ingredients",
+        "image_url",
+        "diet_label",
+        "diet_reason",
         "allergens",
         "is_available",
         "inferred_fields",
@@ -196,24 +197,16 @@ def build_embedding_text(item: dict) -> str:
         )
 
     category = item.get("category") or "Not specified"
-    veg_type = item.get("veg_type") or "Not specified"
-    spice_level = item.get("spice_level") or "Not specified"
-
-    ingredients = normalize_optional_list(
-        item.get("ingredients")
-    )
 
     allergens = normalize_optional_list(
         item.get("allergens")
     )
 
+    # Exclude price, availability, url, and diet_label so only semantic text changes trigger re-embedding.
     return (
         f"Name: {name}\n"
-        f"Description: {description}\n"
         f"Category: {category}\n"
-        f"Dietary type: {veg_type}\n"
-        f"Spice level: {spice_level}\n"
-        f"Ingredients: {', '.join(ingredients) or 'Not specified'}\n"
+        f"Description: {description}\n"
         f"Allergens: {', '.join(allergens) or 'Not specified'}"
     )
 

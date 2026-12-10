@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -47,4 +48,8 @@ class OrderResponse(BaseModel):
     total: Decimal
     items: list[OrderItemResponse]
     access_token: str | None = None
+    created_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    cancel_deadline: datetime | None = None
+    server_time: datetime | None = None
     message: str = "Your order is placed. Our staff will share the final bill and payment QR with you."

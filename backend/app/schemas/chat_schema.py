@@ -34,7 +34,9 @@ class ChatSuggestion(BaseModel):
     item_id: int
     name: str
     price: Decimal
-    veg_type: str | None = None
+    diet_label: str | None = None
+    allergens: list[str] | None = None
+    image_url: str | None = None
     description: str | None = None
 
 

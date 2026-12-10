@@ -15,22 +15,22 @@ def test_create_menu_item_adds_commits_and_refreshes_item():
 
     item = menu_service.create_menu_item(
         db,
+        cafe_id="CAFE001",
         name="CRUD Test Sandwich",
         description="Temporary item for testing",
         price=Decimal("149.00"),
         category="Sandwiches",
-        veg_type="veg",
-        spice_level="mild",
+        diet_label="veg",
         content_hash="temporary-test-hash",
     )
 
     assert isinstance(item, MenuItem)
+    assert item.cafe_id == "CAFE001"
     assert item.name == "CRUD Test Sandwich"
     assert item.description == "Temporary item for testing"
     assert item.price == Decimal("149.00")
     assert item.category == "Sandwiches"
-    assert item.veg_type == "veg"
-    assert item.spice_level == "mild"
+    assert item.diet_label == "veg"
     assert item.content_hash == "temporary-test-hash"
 
     db.add.assert_called_once_with(item)

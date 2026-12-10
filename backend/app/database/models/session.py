@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     func,
@@ -31,12 +32,19 @@ class ChatSession(Base):
             "status IN ('active', 'completed', 'closed', 'expired')",
             name="ck_sessions_status",
         ),
+        Index("ix_sessions_cafe_id", "cafe_id"),
     )
 
     id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
+    )
+
+    # Scope each customer session to a single cafe.
+    cafe_id: Mapped[str] = mapped_column(
+        ForeignKey("cafes.cafe_id"),
+        nullable=False,
     )
 
     status: Mapped[str] = mapped_column(

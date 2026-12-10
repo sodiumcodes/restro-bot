@@ -30,9 +30,6 @@ def menu_item_to_dict(item: MenuItem) -> dict:
         "name": item.name,
         "description": item.description,
         "category": item.category,
-        "veg_type": item.veg_type,
-        "spice_level": item.spice_level,
-        "ingredients": item.ingredients,
         "allergens": item.allergens,
     }
 
@@ -266,11 +263,24 @@ def main():
         # Step 4: Persist embeddings.
         inserted, updated = save_embeddings(generated)
 
+        # Verify every available active item now has an embedding.
+        with SessionLocal() as db:
+            missing_available = db.execute(
+                select(MenuItem.id)
+                .outerjoin(MenuEmbedding, MenuEmbedding.item_id == MenuItem.id)
+                .where(
+                    MenuItem.deleted_at.is_(None),
+                    MenuItem.is_available.is_(True),
+                    MenuEmbedding.item_id.is_(None),
+                )
+            ).scalars().all()
+
         print("\nEmbedding generation completed!")
         print(f"Inserted: {inserted}")
         print(f"Updated:  {updated}")
         print(f"Skipped:  {already_current + len(generated) - inserted - updated}")
         print(f"Total active items: {total_items}")
+        print(f"Available items missing embeddings: {len(missing_available)}")
 
     finally:
         service.close()
