@@ -17,7 +17,7 @@ pytestmark = pytest.mark.e2e
 
 def test_concurrent_cart_updates_same_version(client):
     # Setup session and add initial item to reach version 2
-    sid = client.post("/api/v1/sessions").json()["session_id"]
+    sid = client.post("/api/v1/sessions", json={"cafe_id": "CAFE001"}).json()["session_id"]
     client.post(f"/api/v1/cart/{sid}/items", json={"item_id": 1, "quantity": 1, "expected_version": 1})
 
     # First update with version 2 succeeds and increments version to 3
@@ -32,7 +32,7 @@ def test_concurrent_cart_updates_same_version(client):
 
 def test_idempotent_order_confirmation(client):
     # Setup cart with 1 item
-    sid = client.post("/api/v1/sessions").json()["session_id"]
+    sid = client.post("/api/v1/sessions", json={"cafe_id": "CAFE001"}).json()["session_id"]
     client.post(f"/api/v1/cart/{sid}/items", json={"item_id": 1, "quantity": 1, "expected_version": 1})
 
     payload = {"session_id": sid, "order_type": "dine_in", "table_number": "5", "cart_version": 2}

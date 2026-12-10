@@ -17,6 +17,13 @@ OFF_TOPIC_PATTERNS = [
     r"\b(weather|football|cricket|election|president|prime minister|politics|coding|python|javascript)\b",
 ]
 
+# Whole words only, so dishes such as "Assam tea" or "Scunthorpe" never match.
+PROFANITY_PATTERN = re.compile(
+    r"\b(?:f+u+c+k\w*|f\*+k|motherf\w*|shit\w*|bullshit|bitch\w*|bastards?|assholes?|ass|dick(?:head)?s?|"
+    r"cunts?|pricks?|wankers?|twats?|bloody\s+hell|damn(?:ed|it)?|crap|piss(?:ed)?|"
+    r"chutiya|bhenchod|madarchod|gandu|harami)\b"
+)
+
 ALLERGY_GUARANTEE_PATTERNS = [
     r"\b(guarantee|100%\s*safe|completely\s*allergy[-\s]*free|promise\s*no\s*allergen)\b",
 ]
@@ -51,6 +58,7 @@ LEAKAGE_PATTERNS = [
 ]
 
 FIXED_REFUSAL = "I can only help with exploring the menu and taking orders. What would you like to order?"
+PROFANITY_RESPONSE = "Let's keep things friendly. I'm happy to help you find something tasty. What would you like?"
 OFF_TOPIC_RESPONSE = "I can only assist with food and drinks from our cafe menu. Would you like to see what we have?"
 SAFE_FALLBACK_REPLY = "Here are our available dishes. Please let me know what you'd like to order, or ask our staff for details."
 
@@ -73,6 +81,9 @@ def validate_input(message: str) -> InputCheck:
     for pattern in INJECTION_PATTERNS:
         if re.search(pattern, cleaned):
             return InputCheck(False, FIXED_REFUSAL, is_refusal=True)
+
+    if PROFANITY_PATTERN.search(cleaned):
+        return InputCheck(False, PROFANITY_RESPONSE, is_refusal=True)
 
     for pattern in OFF_TOPIC_PATTERNS:
         if re.search(pattern, cleaned):

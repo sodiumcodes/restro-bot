@@ -1,13 +1,15 @@
 """Full customer ordering lifecycle end-to-end tests."""
 from decimal import Decimal
 import pytest
+from app.core import security
 from app.core.config import settings
+from app.database.models import StaffUser
 
 pytestmark = pytest.mark.e2e
 
-def test_full_customer_ordering_flow(client):
+def test_full_customer_ordering_flow(client, db_session, monkeypatch):
     # 1. Anonymous session creation
-    session_res = client.post("/api/v1/sessions")
+    session_res = client.post("/api/v1/sessions", json={"cafe_id": "CAFE001"})
     assert session_res.status_code == 201
     sid = session_res.json()["session_id"]
 
@@ -38,7 +40,12 @@ def test_full_customer_ordering_flow(client):
     assert chat_res.status_code == 409
 
     # 6. Verify staff can view and transition order lifecycle
-    staff_headers = {"X-Staff-Key": settings.STAFF_API_KEY.strip()}
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", "e2e-test-secret-" + "x" * 32)
+    db_session.add(StaffUser(cafe_id="CAFE001", username="e2e-staff", password_hash=security.hash_password("pw-e2e")))
+    db_session.commit()
+    login = client.post("/api/v1/staff/login", json={"username": "e2e-staff", "password": "pw-e2e"})
+    assert login.status_code == 200 and login.json()["cafe_id"] == "CAFE001"
+    staff_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     orders_list = client.get("/api/v1/staff/orders?status=placed", headers=staff_headers)
     assert orders_list.status_code == 200
     assert any(o["order_id"] == order_id for o in orders_list.json())

@@ -217,7 +217,15 @@ def build_response_generation_node(llm):
             }
 
         retrieved = state.get("retrieved_items", []) or []
-        menu_context = json.dumps(retrieved, ensure_ascii=False, default=str)
+        searched = intent in ("recommendation", "menu_question") or bool(state.get("wants_cheaper"))
+        if searched:
+            menu_context = json.dumps(retrieved, ensure_ascii=False, default=str)
+        else:
+            # An empty list reads as "nothing matched", and the model would tell the customer so.
+            menu_context = (
+                "(No menu search was run for this message. Do not name any dish and do not say whether "
+                "dishes match; just respond to what the customer said and invite them to ask for something.)"
+            )
         user_query = state.get("user_query", "")
         dietary_preference = state.get("dietary_preference", "no_preference")
         allergens = state.get("allergens", [])
@@ -302,7 +310,13 @@ def add_follow_ups(state: AgentState) -> dict[str, Any]:
     declared = state.get("allergens") or []
     avoid = avoid_set(declared)
     conflicts, unspecified = [], []
-    for line in cart_lines:
+    # Repeat the cart notes only when the cart or the allergies are what this message is about.
+    chosen = state.get("selected_options") or {}
+    show_cart_notes = (
+        state.get("intent") in ("cart_action", "preference_only")
+        or chosen.get("allergens") is not None
+    )
+    for line in cart_lines if show_cart_notes else []:
         overlap = canonical_allergens(line.get("allergens")) & avoid
         if overlap:
             conflicts.append(f"{line['name']} ({', '.join(sorted(overlap))})")

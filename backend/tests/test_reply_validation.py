@@ -126,3 +126,10 @@ def test_cafe_name_is_not_mistaken_for_a_dish():
     menu = MENU + [{"name": "Juniper", "is_available": True}]
     reply = _reply("Welcome to Juniper Cafe!")
     assert guardrails.find_reply_problem(reply.reply, [], [], menu, "hi", cafe_name="Juniper Cafe") is None
+
+
+def test_a_preference_update_is_not_told_that_nothing_matched():
+    llm = _LLM(_reply("Got it, no allergies!"))
+    _run(llm, query="actually I have no allergies", intent="preference_only", retrieved_items=[])
+    prompt = llm.prompts[0][-1].content
+    assert "No menu search was run" in prompt and "[]" not in prompt

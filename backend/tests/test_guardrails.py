@@ -105,6 +105,7 @@ def test_cart_allergen_warnings_are_added_to_the_saved_reply():
 
     out = add_follow_ups({
         "response": "Here is your cart update.",
+        "intent": "cart_action",
         "allergens": ["milk", "tree nuts"],
         "allergens_asked": True,
         "cart_lines": [
@@ -117,3 +118,14 @@ def test_cart_allergen_warnings_are_added_to_the_saved_reply():
     assert "confirm with our staff" in out["response"]
     # The same text goes into the conversation history that the endpoint saves.
     assert out["messages"][0].content == out["response"]
+
+
+@pytest.mark.parametrize("message", ["this is shit", "F*CK this", "you're a bitch", "what the fuck is on the menu"])
+def test_profanity_gets_a_calm_redirect(message):
+    check = guardrails.validate_input(message.replace("F*CK", "FUCK"))
+    assert not check.allowed and check.is_refusal and check.message == guardrails.PROFANITY_RESPONSE
+
+
+@pytest.mark.parametrize("message", ["one Assam tea please", "a class of chai", "cocktail menu?", "grassy matcha"])
+def test_dish_words_are_not_mistaken_for_profanity(message):
+    assert guardrails.validate_input(message).allowed

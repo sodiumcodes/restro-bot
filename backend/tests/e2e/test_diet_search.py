@@ -57,5 +57,5 @@ def test_vegetarians_get_results_when_meat_dishes_rank_higher(db_session, monkey
     db_session.commit()
 
     retriever = retrieval.MenuRetriever(top_k=3)
-    found = retriever.retrieve("veg", "none", [], "something filling", cafe_id="CAFE001")
+    found = retriever.retrieve("veg", [], "something filling", cafe_id="CAFE001")
     assert [i["name"] for i in found] == ["Veg Bowl"]

@@ -56,6 +56,7 @@ def test_follow_up_does_not_stack_on_another_question():
 def test_follow_up_warns_about_cart_conflicts_with_aliases():
     out = add_follow_ups({
         "response": "Sure.",
+        "intent": "cart_action",
         "allergens": ["milk"],
         "allergens_asked": True,
         "cart_lines": [{"name": "Paneer Tikka", "allergens": ["dairy"]}, {"name": "Lemon Soda", "allergens": []}],
@@ -64,3 +65,18 @@ def test_follow_up_warns_about_cart_conflicts_with_aliases():
     # Blank allergens are "not specified", never "allergen-free".
     assert "Allergens are not specified for Lemon Soda" in out["response"]
     assert out["messages"][0].content == out["response"]
+
+
+def test_cart_notes_are_not_repeated_on_unrelated_messages():
+    state = {
+        "response": "Yes, we have Wi-Fi.",
+        "intent": "general_question",
+        "allergens": ["milk"],
+        "allergens_asked": True,
+        "cart_lines": [{"name": "Paneer Tikka", "allergens": ["dairy"]}, {"name": "Lemon Soda", "allergens": []}],
+    }
+    assert add_follow_ups(state)["response"] == "Yes, we have Wi-Fi."
+    # A newly declared allergy, typed or tapped, re-checks the cart.
+    assert "Paneer Tikka (milk)" in add_follow_ups({**state, "intent": "preference_only"})["response"]
+    tapped = {**state, "selected_options": {"allergens": ["milk"]}}
+    assert "Paneer Tikka (milk)" in add_follow_ups(tapped)["response"]
